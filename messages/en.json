@@ -123,6 +123,8 @@
     "submit": "Add material",
     "submitting": "Analyzing",
     "unsupportedFile": "Only PDF, DOCX or TXT files are accepted.",
+    "fileTooLarge": "File exceeds 20MB. Compress or split it first.",
+    "parseFail": "Could not read the file content. The material was saved but analysis failed.",
     "noText": "Paste some content first.",
     "failed": "Could not add the material. Please try again.",
     "pasteNameDefault": "Pasted note",

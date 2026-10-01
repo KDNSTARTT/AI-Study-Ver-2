@@ -562,6 +562,58 @@ export function createSupabaseDataProvider(): DataProvider {
     async createMaterial(input: MaterialInput) {
       const supabase = await db();
       const userId = await currentUserId(supabase);
+      // Text already extracted upstream; extraction failures land
+      // here as { extractionError } so the row records what went
+      // wrong instead of silently losing the upload.
+      const hasExtractionError = typeof input.extractionError === "string";
+      if (input.fileBytes && !hasExtractionError) {
+        // Insert first to get an id, then upload the file under it
+        // — a failed upload rolls the row back so no orphan rows.
+        const seed = maybeOne(
+          await supabase
+            .from("materials")
+            .insert({
+              user_id: userId,
+              course_id: input.courseId,
+              name: input.name,
+              type: input.type,
+              status: "error",
+              error_message: "Upload failed",
+            })
+            .select("id")
+            .maybeSingle(),
+        ) as { id: string } | null;
+        if (!seed) throw new Error("createMaterial failed");
+        const storagePath = `${userId}/${seed.id}.${input.type}`;
+        const { error: uploadError } = await supabase.storage
+          .from("materials")
+          .upload(
+            storagePath,
+            Buffer.from(input.fileBytes),
+            { contentType: input.contentType ?? "application/octet-stream" },
+          );
+        if (uploadError) {
+          await supabase.from("materials").delete().eq("id", seed.id as string);
+          throw new Error(uploadError.message);
+        }
+        const row = maybeOne(
+          await supabase
+            .from("materials")
+            .update({
+              status: "pending",
+              error_message: null,
+              storage_path: storagePath,
+              raw_text: input.text,
+              pages: input.pages,
+              word_count: input.wordCount,
+            })
+            .eq("id", seed.id)
+            .select("*")
+            .maybeSingle(),
+        ) as MaterialRow | null;
+        if (!row) throw new Error("createMaterial failed");
+        return toMaterial(row);
+      }
       const row = maybeOne(
         await supabase
           .from("materials")
@@ -570,7 +622,12 @@ export function createSupabaseDataProvider(): DataProvider {
             course_id: input.courseId,
             name: input.name,
             type: input.type,
-            status: "pending",
+            status: hasExtractionError ? "error" : "pending",
+            storage_path: null,
+            raw_text: input.text,
+            pages: input.pages,
+            word_count: input.wordCount,
+            error_message: input.extractionError ?? null,
           })
           .select("*")
           .maybeSingle(),

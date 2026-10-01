@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import { createMaterialAction } from "@/lib/actions/materials";
+import { MAX_MATERIAL_BYTES } from "@/lib/constants";
 
 import Dialog from "@/components/ui/dialog";
 
@@ -48,6 +49,12 @@ export default function UploadMaterialDialog({
       setError(t("unsupportedFile"));
       return;
     }
+    if (picked.size > MAX_MATERIAL_BYTES) {
+      setFile(null);
+      setName("");
+      setError(t("fileTooLarge"));
+      return;
+    }
     setFile(picked);
     setName(picked.name.replace(/\.[^.]+$/, ""));
   }
@@ -57,14 +64,23 @@ export default function UploadMaterialDialog({
     const type = file ? detectType(file.name) : null;
     if (!file || !type || pending) return;
     startTransition(async () => {
-      const res = await createMaterialAction({
-        courseId: courseId ?? selectedCourse,
-        name: name.trim() || file.name,
-        type,
-        sizeBytes: file.size,
-      });
+      const formData = new FormData();
+      formData.set("courseId", courseId ?? selectedCourse);
+      formData.set("name", name.trim() || file.name);
+      formData.set("file", file);
+      const res = await createMaterialAction(formData);
       if (!res.ok) {
-        setError(t("failed"));
+        setError(
+          t(
+            res.error === "fileTooLarge"
+              ? "fileTooLarge"
+              : res.error === "unsupportedFile"
+                ? "unsupportedFile"
+                : res.error === "parseFail"
+                  ? "parseFail"
+                  : "failed",
+          ),
+        );
         return;
       }
       setFile(null);

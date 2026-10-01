@@ -32,6 +32,14 @@ export interface MaterialInput {
   sizeBytes?: number;
   /** set directly for paste materials */
   wordCount?: number;
+  /** file upload (pdf/docx/txt): raw bytes + MIME type, sent to the private Storage bucket */
+  fileBytes?: Uint8Array;
+  contentType?: string;
+  /** text extraction result (upload + paste flows) */
+  text?: string;
+  pages?: number;
+  /** non-fatal extraction failure message; records the row as status "error" */
+  extractionError?: string;
 }
 
 // The single data seam of the app: every screen reads through this interface.

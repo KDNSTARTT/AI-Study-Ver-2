@@ -11,7 +11,9 @@ import { createSupabaseDataProvider } from "./provider";
 
 const state = vi.hoisted(() => ({
   client: undefined as unknown,
-  tables: undefined as Record<string, unknown[]> | undefined,
+  tables: undefined as Record<string, Row[]> | undefined,
+  storageUploads: undefined as Array<{ path: string; bytes: number; contentType: string }> | undefined,
+  storageError: undefined as string | undefined,
 }));
 
 vi.mock("./server", () => ({
@@ -36,6 +38,7 @@ interface Builder {
   limit(n: number): Builder;
   maybeSingle(): Builder;
   insert(values: Record<string, unknown>): Builder;
+  delete(): Builder;
   update(values: Record<string, unknown>): Builder;
   then<R>(res: (v: QueryResult) => R, rej: (e: unknown) => R): Promise<R>;
 }
@@ -64,6 +67,7 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
     let insertValues: Record<string, unknown> | null = null;
     let updateValues: Record<string, unknown> | null = null;
     let insertCount = 0;
+  let deleteMode = false;
 
     const exec = (): QueryResult => {
       if (insertValues) {
@@ -90,6 +94,12 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
         return single
           ? { data: matched[0] ? { ...matched[0], ...updateValues } : null, error: null }
           : { data: matched.map((r) => ({ ...r, ...updateValues })), error: null };
+      }
+      if (deleteMode) {
+        const matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
+        all = all.filter((r) => !matched.includes(r));
+        tables[table] = all;
+        return { data: matched, error: null };
       }
       let matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
       if (orderCol) {
@@ -137,6 +147,10 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
         updateValues = values;
         return builder;
       },
+      delete: () => {
+        deleteMode = true;
+        return builder;
+      },
       then: (res, rej) => Promise.resolve().then(exec).then(res, rej),
     };
     return builder;
@@ -145,11 +159,29 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
   return {
     auth: { getUser: async () => ({ data: { user: { id: "u1" } }, error: null }) },
     from,
+    storage: {
+      from: (bucket: string) => ({
+        upload: (path: string, bytes: Buffer, opts: { contentType?: string }) => {
+          if (state.storageError) return Promise.resolve({ data: null, error: { message: state.storageError } });
+          if (bucket !== "materials") {
+            return Promise.resolve({ data: null, error: { message: `unknown bucket ${bucket}` } });
+          }
+          (state.storageUploads as Array<{ path: string; bytes: number; contentType: string }>).push({
+            path,
+            bytes: bytes.byteLength,
+            contentType: opts.contentType ?? "application/octet-stream",
+          });
+          return Promise.resolve({ data: { path }, error: null });
+        },
+      }),
+    },
   } as unknown as SupabaseClient;
 }
 
 function setTables(tables: Record<string, Row[]>) {
   state.tables = tables;
+  state.storageUploads = [];
+  state.storageError = undefined;
   state.client = makeClient(tables);
 }
 
@@ -812,6 +844,69 @@ describe("createSupabaseDataProvider — writes", () => {
     expect(inserted.course_id).toBe("c1");
     expect(inserted.status).toBe("pending");
     expect(material.name).toBe("Slide Chương 5");
+  });
+
+  it("createMaterial uploads the file to storage and fills extraction fields", async () => {
+    setTables({ profiles: [profileRow], materials: [] });
+    const provider = createSupabaseDataProvider();
+    const material = await provider.createMaterial({
+      courseId: "c1",
+      name: "Giáo trình.pdf",
+      type: "pdf",
+      fileBytes: new Uint8Array([1, 2, 3, 4]),
+      contentType: "application/pdf",
+      text: "Nội dung trích xuất",
+      pages: 2,
+      wordCount: 3,
+    });
+    const uploads = state.storageUploads!;
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].path).toBe(`u1/${material.id}.pdf`);
+    expect(uploads[0].contentType).toBe("application/pdf");
+    expect(uploads[0].bytes).toBe(4);
+    const inserted = rowAt("materials", 0);
+    expect(inserted.status).toBe("pending");
+    expect(inserted.storage_path).toBe(`u1/${material.id}.pdf`);
+    expect(inserted.raw_text).toBe("Nội dung trích xuất");
+    expect(inserted.pages).toBe(2);
+    expect(inserted.word_count).toBe(3);
+    expect(inserted.error_message).toBe(null);
+  });
+
+  it("createMaterial rolls back the row when storage upload fails", async () => {
+    setTables({ profiles: [profileRow], materials: [] });
+    state.storageError = "mock storage outage";
+    const provider = createSupabaseDataProvider();
+    await expect(
+      provider.createMaterial({
+        courseId: "c1",
+        name: "Giáo trình.pdf",
+        type: "pdf",
+        fileBytes: new Uint8Array([1]),
+        text: "x",
+        pages: 1,
+        wordCount: 1,
+      }),
+    ).rejects.toThrow("mock storage outage");
+    expect((state.tables as Record<string, Row[]>).materials).toHaveLength(0);
+  });
+
+  it("createMaterial records an error row without uploading when extraction failed", async () => {
+    setTables({ profiles: [profileRow], materials: [] });
+    const provider = createSupabaseDataProvider();
+    const material = await provider.createMaterial({
+      courseId: "c1",
+      name: "Hỏng.pdf",
+      type: "pdf",
+      fileBytes: new Uint8Array([9, 9]),
+      extractionError: "parse_failed",
+    });
+    expect(state.storageUploads).toHaveLength(0);
+    const inserted = rowAt("materials", 0);
+    expect(inserted.status).toBe("error");
+    expect(inserted.error_message).toBe("parse_failed");
+    expect(inserted.raw_text).toBe(undefined);
+    expect(material.status).toBe("error");
   });
 
   it("setTaskStatus flips the status of the matching task", async () => {

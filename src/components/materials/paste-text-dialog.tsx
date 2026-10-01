@@ -38,14 +38,13 @@ export default function PasteTextDialog({
     event.preventDefault();
     if (!text.trim() || pending) return;
     startTransition(async () => {
-      const res = await createMaterialAction({
-        courseId: courseId ?? selectedCourse,
-        name: name.trim() || t("pasteNameDefault"),
-        type: "paste",
-        wordCount,
-      });
+      const formData = new FormData();
+      formData.set("courseId", courseId ?? selectedCourse);
+      formData.set("name", name.trim() || t("pasteNameDefault"));
+      formData.set("text", text);
+      const res = await createMaterialAction(formData);
       if (!res.ok) {
-        setError(t("failed"));
+        setError(t(res.error === "emptyText" ? "emptyText" : "failed"));
         return;
       }
       setText("");

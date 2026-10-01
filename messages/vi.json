@@ -123,6 +123,8 @@
     "submit": "Thêm tài liệu",
     "submitting": "Đang phân tích",
     "unsupportedFile": "Chỉ nhận tệp PDF, DOCX hoặc TXT.",
+    "fileTooLarge": "Tệp vượt quá 20MB. Hãy nén hoặc tách nhỏ tệp.",
+    "parseFail": "Không đọc được nội dung tệp. Tài liệu đã lưu nhưng phân tích thất bại.",
     "noText": "Hãy dán nội dung trước.",
     "failed": "Không thêm được tài liệu. Vui lòng thử lại.",
     "pasteNameDefault": "Ghi chú dán văn bản",

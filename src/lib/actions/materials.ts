@@ -3,31 +3,83 @@
 import { revalidatePath } from "next/cache";
 
 import { getDataProvider } from "@/lib/data-provider";
-import type { MaterialType } from "@/lib/types";
+import { MAX_MATERIAL_BYTES, extractMaterialText } from "@/lib/extract";
 
-const TYPES: MaterialType[] = ["pdf", "docx", "txt", "paste"];
+const SUPPORTED_TYPES = new Set(["pdf", "docx", "txt"]);
 
-export async function createMaterialAction(input: {
-  courseId: string;
-  name: string;
-  type: string;
-  sizeBytes?: number;
-  wordCount?: number;
-}): Promise<{ ok: boolean }> {
-  const courseId = input.courseId.trim();
-  const name = input.name.trim().slice(0, 120);
-  if (!courseId || !name || !TYPES.includes(input.type as MaterialType)) {
-    return { ok: false };
+export type MaterialActionError =
+  | "unsupportedFile"
+  | "fileTooLarge"
+  | "emptyText"
+  | "parseFail"
+  | "unknown";
+
+export async function createMaterialAction(formData: FormData) {
+  const courseId = String(formData.get("courseId") ?? "").trim();
+  const text = String(formData.get("text") ?? "");
+  const file = formData.get("file");
+  let name = String(formData.get("name") ?? "").trim().slice(0, 120);
+
+  if (!courseId) {
+    return { ok: false as const, error: "unknown" as const };
   }
 
-  await getDataProvider().createMaterial({
-    courseId,
-    name,
-    type: input.type as MaterialType,
-    sizeBytes: input.sizeBytes,
-    wordCount: input.wordCount,
-  });
+  let type: "pdf" | "docx" | "txt" | "paste" = "paste";
+  let bytes: Uint8Array | undefined;
+  let sizeBytes = 0;
+
+  if (file instanceof File && file.size > 0) {
+    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+    if (!SUPPORTED_TYPES.has(extension)) {
+      return { ok: false as const, error: "unsupportedFile" as const };
+    }
+    if (file.size > MAX_MATERIAL_BYTES) {
+      return { ok: false as const, error: "fileTooLarge" as const };
+    }
+    name = name || file.name.slice(0, 120);
+    type = extension as "pdf" | "docx" | "txt";
+    sizeBytes = file.size;
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } else if (text.trim()) {
+    name = name || text.trim().slice(0, 60);
+  } else {
+    return { ok: false as const, error: "emptyText" as const };
+  }
+
+  try {
+    const provider = getDataProvider();
+    if (type === "paste") {
+      await provider.createMaterial({ courseId, name, type, sizeBytes, text });
+    } else {
+      const extraction = await extractMaterialText(type, bytes!).catch(() => null);
+      if (!extraction) {
+        // Parse failure still records the row (status "error") so the
+        // user sees it in the list with a retry hint.
+        await provider.createMaterial({
+          courseId,
+          name,
+          type,
+          sizeBytes,
+          extractionError: "parseFail",
+        });
+        return { ok: false as const, error: "parseFail" as const };
+      }
+      await provider.createMaterial({
+        courseId,
+        name,
+        type,
+        sizeBytes,
+        fileBytes: bytes,
+        text: extraction.text,
+        pages: extraction.pages,
+        wordCount: extraction.wordCount,
+      });
+    }
+  } catch {
+    return { ok: false as const, error: "unknown" as const };
+  }
+
   revalidatePath("/materials");
   revalidatePath(`/courses/${courseId}`);
-  return { ok: true };
+  return { ok: true as const };
 }
