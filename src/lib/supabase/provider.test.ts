@@ -10,7 +10,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseDataProvider } from "./provider";
 
 const state = vi.hoisted(() => ({
-  client: undefined as SupabaseClient | undefined,
+  client: undefined as unknown,
+  tables: undefined as Record<string, unknown[]> | undefined,
 }));
 
 vi.mock("./server", () => ({
@@ -34,6 +35,8 @@ interface Builder {
   order(col: string, opts?: { ascending?: boolean }): Builder;
   limit(n: number): Builder;
   maybeSingle(): Builder;
+  insert(values: Record<string, unknown>): Builder;
+  update(values: Record<string, unknown>): Builder;
   then<R>(res: (v: QueryResult) => R, rej: (e: unknown) => R): Promise<R>;
 }
 
@@ -44,17 +47,50 @@ function compare(a: unknown, b: unknown): number {
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
-/** Minimal Postgrest-like client: eq/gte/lte/order/limit/maybeSingle on rows. */
+/**
+ * Minimal Postgrest-like client over in-memory tables:
+ * eq/gte/lte/order/limit/maybeSingle for reads, insert/update
+ * returning the affected rows for writes. Inserted rows get a
+ * generated id, so callers must not rely on real uuid values.
+ */
 function makeClient(tables: Record<string, Row[]>): SupabaseClient {
   const from = (table: string): Builder => {
-    const all = tables[table] ?? [];
+    let all = tables[table] ?? [];
     const filters: Array<{ col: string; pass: (cell: unknown) => boolean }> = [];
     let orderCol: string | null = null;
     let ascending = true;
     let limitCount: number | null = null;
     let single = false;
+    let insertValues: Record<string, unknown> | null = null;
+    let updateValues: Record<string, unknown> | null = null;
+    let insertCount = 0;
 
     const exec = (): QueryResult => {
+      if (insertValues) {
+        insertCount += 1;
+        const row: Row = { ...insertValues };
+        // DB-side now() defaults the provider relies on in .select() after insert
+        for (const col of ["uploaded_at", "due_at", "completed_at", "started_at", "awarded_at"]) {
+          if (row[col] === undefined) row[col] = NOW.toISOString();
+        }
+        row.id = `${table}-${insertCount}`;
+        row.created_at = NOW.toISOString();
+        all = [...all, row];
+        tables[table] = all;
+        return single
+          ? { data: row, error: null }
+          : { data: [row], error: null };
+      }
+      if (updateValues) {
+        const matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
+        all = all.map((r) =>
+          matched.includes(r) ? { ...r, ...updateValues } : r,
+        );
+        tables[table] = all;
+        return single
+          ? { data: matched[0] ? { ...matched[0], ...updateValues } : null, error: null }
+          : { data: matched.map((r) => ({ ...r, ...updateValues })), error: null };
+      }
       let matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
       if (orderCol) {
         matched = [...matched].sort((a, b) => {
@@ -93,6 +129,14 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
         single = true;
         return builder;
       },
+      insert: (values) => {
+        insertValues = values;
+        return builder;
+      },
+      update: (values) => {
+        updateValues = values;
+        return builder;
+      },
       then: (res, rej) => Promise.resolve().then(exec).then(res, rej),
     };
     return builder;
@@ -105,7 +149,12 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
 }
 
 function setTables(tables: Record<string, Row[]>) {
+  state.tables = tables;
   state.client = makeClient(tables);
+}
+
+function rowAt(table: string, index: number): Row {
+  return (state.tables as Record<string, Row[]> | undefined)![table][index];
 }
 
 /** Local-noon ISO for a day offset from Sunday 2025-01-05 (keeps the local
@@ -163,6 +212,31 @@ const attemptRow = (overrides: Row): Row => ({
   total_count: 10,
   per_question: null,
   completed_at: localNoon(2),
+  ...overrides,
+});
+
+const taskRow = (overrides: Row): Row => ({
+  id: "t1",
+  user_id: "u1",
+  course_id: null,
+  title: "Nộp bài tập",
+  deadline: "2025-01-10",
+  priority: 2,
+  difficulty: 3,
+  estimated_minutes: 45,
+  status: "pending",
+  ...overrides,
+});
+
+const planRow = (overrides: Row): Row => ({
+  id: "p1",
+  user_id: "u1",
+  course_id: "c1",
+  activity: "quiz",
+  title: "Làm bài tập Chương 3",
+  date: "2025-01-06",
+  planned_minutes: 60,
+  status: "pending",
   ...overrides,
 });
 
@@ -707,13 +781,76 @@ describe("createSupabaseDataProvider — reads", () => {
 });
 
 describe("createSupabaseDataProvider — writes", () => {
-  it("write methods throw explicit not-implemented guards", async () => {
-    setTables({ profiles: [profileRow] });
+  it("createCourse inserts a course owned by the session user and returns it mapped", async () => {
+    setTables({ profiles: [profileRow], courses: [] });
     const provider = createSupabaseDataProvider();
-    await expect(provider.createCourse({ name: "X" } as never)).rejects.toThrow(/not implemented/);
-    await expect(provider.createMaterial({ name: "X" } as never)).rejects.toThrow(/not implemented/);
-    await expect(provider.setTaskStatus("t1", "done")).rejects.toThrow(/not implemented/);
-    await expect(provider.setPlanEntryStatus("p1", "done")).rejects.toThrow(/not implemented/);
-    await expect(provider.rateFlashcard("f1", "good")).rejects.toThrow(/not implemented/);
+    const course = await provider.createCourse({
+      name: "Vật lý 2",
+      goal: "Hiểu điện từ",
+      color: "primary",
+      examDate: "2025-02-10",
+    });
+    const inserted = rowAt("courses", 0);
+    expect(inserted.user_id).toBe("u1");
+    expect(inserted.name).toBe("Vật lý 2");
+    expect(inserted.exam_date).toBe("2025-02-10");
+    expect(course.id).toBe(inserted.id);
+    expect(course.name).toBe("Vật lý 2");
+  });
+
+  it("createMaterial inserts a pending manual material", async () => {
+    setTables({ profiles: [profileRow], materials: [] });
+    const provider = createSupabaseDataProvider();
+    const material = await provider.createMaterial({
+      courseId: "c1",
+      name: "Slide Chương 5",
+      type: "pdf",
+      sizeBytes: 1024,
+    });
+    const inserted = rowAt("materials", 0);
+    expect(inserted.user_id).toBe("u1");
+    expect(inserted.course_id).toBe("c1");
+    expect(inserted.status).toBe("pending");
+    expect(material.name).toBe("Slide Chương 5");
+  });
+
+  it("setTaskStatus flips the status of the matching task", async () => {
+    setTables({ profiles: [profileRow], tasks: [taskRow({ status: "pending" })] });
+    const provider = createSupabaseDataProvider();
+    await provider.setTaskStatus("t1", "done");
+    expect(rowAt("tasks", 0).status).toBe("done");
+  });
+
+  it("setPlanEntryStatus flips the status of the matching plan entry", async () => {
+    setTables({ profiles: [profileRow], study_plan_entries: [planRow({ status: "pending" })] });
+    const provider = createSupabaseDataProvider();
+    await provider.setPlanEntryStatus("p1", "done");
+    expect(rowAt("study_plan_entries", 0).status).toBe("done");
+  });
+
+  it("rateFlashcard applies SM-2 and persists the new srs fields", async () => {
+    setTables({ profiles: [profileRow], flashcards: [flashcardRow({})] });
+    const provider = createSupabaseDataProvider();
+    await provider.rateFlashcard("f1", "good");
+    const updated = rowAt("flashcards", 0);
+    // reps 2 → 3, ease stays 2.5, interval 1 → 3 (SM-2)
+    expect(updated.reps).toBe(3);
+    expect(updated.ease).toBe(2.5);
+    expect(updated.interval_days).toBe(3);
+    // due_at = review date + interval, anchored at local midnight
+    const due = new Date(String(updated.due_at));
+    expect(due.getFullYear()).toBe(2025);
+    expect(due.getMonth()).toBe(0);
+    expect(due.getDate()).toBe(11);
+  });
+
+  it("rateFlashcard again resets interval and counts a lapse", async () => {
+    setTables({ profiles: [profileRow], flashcards: [flashcardRow({})] });
+    const provider = createSupabaseDataProvider();
+    await provider.rateFlashcard("f1", "again");
+    const updated = rowAt("flashcards", 0);
+    expect(updated.interval_days).toBe(0);
+    expect(updated.lapses).toBe(1);
+    expect(new Date(String(updated.due_at)).getDate()).toBe(8);
   });
 });

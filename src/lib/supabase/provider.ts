@@ -2,12 +2,11 @@
 // Postgres. Every query runs through the signed-in user's session, so RLS — not
 // this file — decides which rows are visible; user_id is never passed in from
 // the caller.
-//
-// Reads and writes for the Supabase-backed data provider.
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import type { DataProvider } from "../data-provider";
+import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
 import { daysUntil } from "../dates";
+import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
 import {
   toCourse,
@@ -46,6 +45,7 @@ import type {
   ProgressData,
   Quiz,
   ReviewSuggestion,
+  SrsRating,
   StudyPlanEntry,
   Task,
 } from "../types";
@@ -89,15 +89,20 @@ export function createSupabaseDataProvider(): DataProvider {
     return createSupabaseServerClient();
   }
 
-  async function currentProfile(supabase: SupabaseClient): Promise<ProfileRow> {
+  /** User id taken from the session (never from caller input). */
+  async function currentUserId(supabase: SupabaseClient): Promise<string> {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) throw new Error("Not signed in");
+    return data.user.id;
+  }
 
+  async function currentProfile(supabase: SupabaseClient): Promise<ProfileRow> {
+    const userId = await currentUserId(supabase);
     const row = maybeOne(
-      await supabase.from("profiles").select("*").eq("id", data.user.id).maybeSingle(),
+      await supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
     ) as ProfileRow | null;
     // The handle_new_user trigger creates the row, so this is a real fault.
-    if (!row) throw new Error(`Profile not found for user ${data.user.id}`);
+    if (!row) throw new Error(`Profile not found for user ${userId}`);
     return row;
   }
 
@@ -533,20 +538,108 @@ export function createSupabaseDataProvider(): DataProvider {
 
     // ---------- writes ----------
 
-    async createCourse() {
-      throw new Error("createCourse is not implemented yet");
+    async createCourse(input: CourseInput) {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const row = maybeOne(
+        await supabase
+          .from("courses")
+          .insert({
+            user_id: userId,
+            name: input.name,
+            color: input.color,
+            goal: input.goal,
+            exam_date: input.examDate,
+            description: "",
+          })
+          .select("*")
+          .maybeSingle(),
+      );
+      if (!row) throw new Error("createCourse failed");
+      return toCourse(row as CourseRow);
     },
-    async createMaterial() {
-      throw new Error("createMaterial is not implemented yet");
+
+    async createMaterial(input: MaterialInput) {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const row = maybeOne(
+        await supabase
+          .from("materials")
+          .insert({
+            user_id: userId,
+            course_id: input.courseId,
+            name: input.name,
+            type: input.type,
+            status: "pending",
+          })
+          .select("*")
+          .maybeSingle(),
+      );
+      if (!row) throw new Error("createMaterial failed");
+      return toMaterial(row as MaterialRow);
     },
-    async setTaskStatus() {
-      throw new Error("setTaskStatus is not implemented yet");
+
+    async setTaskStatus(taskId: string, status: Task["status"]) {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const { error } = await supabase
+        .from("tasks")
+        .update({ status })
+        .eq("id", taskId)
+        .eq("user_id", userId);
+      if (error) throw new Error(error.message);
     },
-    async setPlanEntryStatus() {
-      throw new Error("setPlanEntryStatus is not implemented yet");
+
+    async setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]) {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const { error } = await supabase
+        .from("study_plan_entries")
+        .update({ status })
+        .eq("id", entryId)
+        .eq("user_id", userId);
+      if (error) throw new Error(error.message);
     },
-    async rateFlashcard() {
-      throw new Error("rateFlashcard is not implemented yet");
+
+    async rateFlashcard(cardId: string, rating: SrsRating) {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const card = maybeOne(
+        await supabase
+          .from("flashcards")
+          .select("ease, interval_days, due_at, reps, lapses")
+          .eq("id", cardId)
+          .eq("user_id", userId)
+          .maybeSingle(),
+      ) as Pick<
+        FlashcardRow,
+        "ease" | "interval_days" | "due_at" | "reps" | "lapses"
+      > | null;
+      if (!card) throw new Error(`Flashcard not found: ${cardId}`);
+
+      const next = applyRating(
+        {
+          ease: card.ease,
+          intervalDays: card.interval_days,
+          dueAt: card.due_at,
+          reps: card.reps,
+          lapses: card.lapses,
+        },
+        rating,
+      );
+
+      const { error } = await supabase
+        .from("flashcards")
+        .update({
+          ease: next.ease,
+          interval_days: next.intervalDays,
+          due_at: next.dueAt,
+          reps: next.reps,
+          lapses: next.lapses,
+        })
+        .eq("id", cardId)
+        .eq("user_id", userId);
+      if (error) throw new Error(error.message);
     },
   };
 }
