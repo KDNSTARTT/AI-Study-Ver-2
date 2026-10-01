@@ -14,6 +14,8 @@ import type {
   Task,
 } from "./types";
 import { mockDataProvider } from "./mock/data";
+import { createSupabaseDataProvider } from "./supabase/provider";
+import { isSupabaseConfigured } from "./supabase/config";
 
 export interface CourseInput {
   name: string;
@@ -61,8 +63,9 @@ export interface DataProvider {
   getProgress(): Promise<ProgressData>;
 }
 
-// Factory that switches between the mock and Supabase providers on env
-// instead of callers importing the mock directly.
+// The mode switch: env decides which world the whole app reads from. Real mode
+// requires the Supabase env vars (see src/lib/supabase/config.ts).
 export function getDataProvider(): DataProvider {
+  if (isSupabaseConfigured()) return createSupabaseDataProvider();
   return mockDataProvider;
 }

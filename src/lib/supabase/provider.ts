@@ -1,0 +1,542 @@
+// Real-mode DataProvider: the same contract as src/lib/mock/data.ts, backed by
+// Postgres. Every query runs through the signed-in user's session, so RLS — not
+// this file — decides which rows are visible; user_id is never passed in from
+// the caller.
+//
+// Reads and writes for the Supabase-backed data provider.
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import type { DataProvider } from "../data-provider";
+import { daysUntil } from "../dates";
+import { createSupabaseServerClient } from "./server";
+import {
+  dayIso,
+  toCourse,
+  toFlashcard,
+  toKnowledgeGap,
+  toLesson,
+  toMaterial,
+  toPlanEntry,
+  toProfile,
+  toQuiz,
+  toStudySession,
+  toTask,
+  type CourseRow,
+  type FlashcardRow,
+  type KnowledgeGapRow,
+  type LessonRow,
+  type MaterialRow,
+  type ProfileRow,
+  type QuizAttemptRow,
+  type QuizRow,
+  type StudyPlanEntryRow,
+  type StudySessionRow,
+  type TaskRow,
+} from "./mappers";
+import type {
+  Course,
+  CourseDetail,
+  DashboardData,
+  DeadlineItem,
+  DayHours,
+  Flashcard,
+  FocusAction,
+  FocusStat,
+  Lesson,
+  Material,
+  ProgressData,
+  Quiz,
+  ReviewSuggestion,
+  StudyPlanEntry,
+  Task,
+} from "../types";
+
+const WEEKDAY_LABELS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"] as const;
+
+/** Sunday-first start of the current week — the VN convention the mock uses. */
+function startOfWeek(): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - d.getDay());
+  return d;
+}
+
+/** Local-time ISO day (YYYY-MM-DD) for a Date. */
+function localDayIso(date: Date): string {
+  const m = `${date.getMonth() + 1}`.padStart(2, "0");
+  const d = `${date.getDate()}`.padStart(2, "0");
+  return `${date.getFullYear()}-${m}-${d}`;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/** A list query: `data` is an array (empty when nothing matches). */
+function rows<T>(result: { data: T[] | null; error: { message: string } | null }): T[] {
+  if (result.error) throw new Error(result.error.message);
+  return result.data ?? [];
+}
+
+/** A single-row query where "no row" is a legitimate outcome, not an error. */
+function maybeOne<T>(result: { data: T | null; error: { message: string } | null }): T | null {
+  if (result.error) throw new Error(result.error.message);
+  return result.data;
+}
+
+export function createSupabaseDataProvider(): DataProvider {
+  /** Session-scoped client; resolved lazily to keep the factory synchronous. */
+  async function db(): Promise<SupabaseClient> {
+    return createSupabaseServerClient();
+  }
+
+  async function currentProfile(supabase: SupabaseClient): Promise<ProfileRow> {
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) throw new Error("Not signed in");
+
+    const row = maybeOne(
+      await supabase.from("profiles").select("*").eq("id", data.user.id).maybeSingle(),
+    ) as ProfileRow | null;
+    // The handle_new_user trigger creates the row, so this is a real fault.
+    if (!row) throw new Error(`Profile not found for user ${data.user.id}`);
+    return row;
+  }
+
+  async function xpThisWeek(supabase: SupabaseClient): Promise<number> {
+    const ledger = rows<{ amount: number }>(
+      await supabase
+        .from("xp_ledger")
+        .select("amount")
+        .gte("awarded_at", startOfWeek().toISOString()),
+    );
+    return ledger.reduce((sum, r) => sum + r.amount, 0);
+  }
+
+  /** Weekly hours, Sunday-first, summed from study_sessions. */
+  function weeklyHoursFrom(
+    sessions: { minutes: number; started_at: string }[],
+  ): DayHours[] {
+    const weekStart = startOfWeek();
+    return WEEKDAY_LABELS.map((label, i) => {
+      const day = new Date(weekStart);
+      day.setDate(day.getDate() + i);
+      const key = localDayIso(day);
+      const minutes = sessions
+        .filter((s) => localDayIso(new Date(s.started_at)) === key)
+        .reduce((sum, s) => sum + s.minutes, 0);
+      return { date: key, label, hours: round1(minutes / 60) };
+    });
+  }
+
+  return {
+    async getProfile() {
+      const supabase = await db();
+      return toProfile(await currentProfile(supabase), await xpThisWeek(supabase));
+    },
+
+    async getCourses(): Promise<Course[]> {
+      const supabase = await db();
+      const data = rows<CourseRow>(
+        await supabase.from("courses").select("*").order("created_at"),
+      );
+      return data.map(toCourse);
+    },
+
+    async getCourse(id: string): Promise<CourseDetail> {
+      const supabase = await db();
+      const courseRow = maybeOne(
+        await supabase.from("courses").select("*").eq("id", id).maybeSingle(),
+      ) as CourseRow | null;
+      if (!courseRow) throw new Error(`Course not found: ${id}`);
+
+      const [materialData, lessonData, cardData, quizData, attemptData] =
+        await Promise.all([
+          supabase
+            .from("materials")
+            .select("*")
+            .eq("course_id", id)
+            .order("uploaded_at", { ascending: false }),
+          supabase.from("lessons").select("*").eq("course_id", id).order("created_at"),
+          supabase.from("flashcards").select("id, lesson_id, due_at").eq("course_id", id),
+          supabase.from("quizzes").select("id, lesson_id").eq("course_id", id),
+          supabase.from("quiz_attempts").select("score_pct").eq("course_id", id),
+        ]);
+
+      const materials = rows<MaterialRow>(materialData).map(toMaterial);
+      const cards = rows<{ id: string; lesson_id: string | null; due_at: string }>(cardData);
+      const quizByLesson = new Map(
+        rows<{ id: string; lesson_id: string | null }>(quizData)
+          .filter((q) => q.lesson_id !== null)
+          .map((q) => [q.lesson_id as string, q.id]),
+      );
+      const lessons = rows<LessonRow>(lessonData).map((r) =>
+        toLesson(r, {
+          flashcardCount: cards.filter((c) => c.lesson_id === r.id).length,
+          quizId: quizByLesson.get(r.id),
+        }),
+      );
+
+      // No attempts yet → null, matching the mock's "no quiz data" contract.
+      const scores = rows<{ score_pct: number }>(attemptData).map((a) => a.score_pct);
+      const accuracyPct =
+        scores.length > 0
+          ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)
+          : null;
+
+      return {
+        course: toCourse(courseRow),
+        materials,
+        lessons,
+        accuracyPct,
+        dueCards: cards.filter((c) => new Date(c.due_at) <= new Date()).length,
+      };
+    },
+
+    async getMaterials(courseId?: string): Promise<Material[]> {
+      const supabase = await db();
+      const query = supabase
+        .from("materials")
+        .select("*")
+        .order("uploaded_at", { ascending: false });
+      const data = rows<MaterialRow>(
+        await (courseId ? query.eq("course_id", courseId) : query),
+      );
+      return data.map(toMaterial);
+    },
+
+    async getLesson(id: string): Promise<Lesson> {
+      const supabase = await db();
+      const lessonRow = maybeOne(
+        await supabase.from("lessons").select("*").eq("id", id).maybeSingle(),
+      ) as LessonRow | null;
+      if (!lessonRow) throw new Error(`Lesson not found: ${id}`);
+
+      const [cardData, quizData] = await Promise.all([
+        supabase.from("flashcards").select("id").eq("lesson_id", id),
+        supabase.from("quizzes").select("id").eq("lesson_id", id).maybeSingle(),
+      ]);
+
+      return toLesson(lessonRow, {
+        flashcardCount: rows<{ id: string }>(cardData).length,
+        quizId: (maybeOne(quizData) as { id: string } | null)?.id,
+      });
+    },
+
+    async getDueFlashcards(courseId?: string): Promise<Flashcard[]> {
+      const supabase = await db();
+      const query = supabase
+        .from("flashcards")
+        .select("*")
+        .lte("due_at", new Date().toISOString())
+        .order("due_at");
+      const data = rows<FlashcardRow>(
+        await (courseId ? query.eq("course_id", courseId) : query),
+      );
+      return data.map(toFlashcard);
+    },
+
+    async getQuiz(id: string): Promise<Quiz> {
+      const supabase = await db();
+      const data = maybeOne(
+        await supabase.from("quizzes").select("*").eq("id", id).maybeSingle(),
+      ) as QuizRow | null;
+      if (!data) throw new Error(`Quiz not found: ${id}`);
+      return toQuiz(data);
+    },
+
+    async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
+      const supabase = await db();
+      const now = new Date();
+
+      const [gapData, cardData, courseData] = await Promise.all([
+        supabase
+          .from("knowledge_gaps")
+          .select("*")
+          .eq("status", "open")
+          .order("accuracy_pct"),
+        supabase.from("flashcards").select("course_id, due_at"),
+        supabase.from("courses").select("id, name"),
+      ]);
+
+      const gaps = rows<KnowledgeGapRow>(gapData).map(toKnowledgeGap);
+      const cards = rows<{ course_id: string; due_at: string }>(cardData);
+      const courseNames = new Map(
+        rows<{ id: string; name: string }>(courseData).map((c) => [c.id, c.name]),
+      );
+
+      const suggestions: ReviewSuggestion[] = gaps.slice(0, 3).map((gap) => ({
+        id: gap.id,
+        kind: "gap" as const,
+        title: `Vá lỗ hổng: ${gap.topic}`,
+        reason: `Độ chính xác ${Math.round(gap.accuracyPct)}%, mức nghiêm trọng ${gap.severity === "high" ? "cao" : gap.severity === "medium" ? "trung bình" : "thấp"}.`,
+        href: "/review/flashcards",
+        meta: courseNames.get(gap.courseId) ?? gap.courseId,
+      }));
+
+      // No gaps recorded yet (Phases 3–4 fill that table) — fall back to the
+      // course with the most cards actually due, which is real data today.
+      if (suggestions.length === 0) {
+        const dueByCourse = new Map<string, number>();
+        for (const card of cards) {
+          if (new Date(card.due_at) <= now) {
+            dueByCourse.set(card.course_id, (dueByCourse.get(card.course_id) ?? 0) + 1);
+          }
+        }
+        const top = [...dueByCourse.entries()].sort((a, b) => b[1] - a[1])[0];
+        if (top) {
+          suggestions.push({
+            id: `due-${top[0]}`,
+            kind: "due_cards",
+            title: `Ôn ${top[1]} thẻ đến hạn`,
+            reason: "Nhóm thẻ đến hạn nhiều nhất của bạn.",
+            href: "/review/flashcards",
+            meta: courseNames.get(top[0]) ?? top[0],
+          });
+        }
+      }
+
+      return suggestions;
+    },
+
+    async getTasks(): Promise<Task[]> {
+      const supabase = await db();
+      const data = rows<TaskRow>(
+        await supabase.from("tasks").select("*").order("deadline"),
+      );
+      return data.map(toTask);
+    },
+
+    async getStudyPlan(): Promise<StudyPlanEntry[]> {
+      const supabase = await db();
+      const data = rows<StudyPlanEntryRow>(
+        await supabase.from("study_plan_entries").select("*").order("date"),
+      );
+      return data.map(toPlanEntry);
+    },
+
+    async getProgress(): Promise<ProgressData> {
+      const supabase = await db();
+
+      const [sessionData, attemptData, gapData, courseData] = await Promise.all([
+        supabase
+          .from("study_sessions")
+          .select("*")
+          .gte("started_at", startOfWeek().toISOString())
+          .order("started_at", { ascending: false }),
+        supabase.from("quiz_attempts").select("*").order("completed_at", { ascending: false }),
+        supabase.from("knowledge_gaps").select("*").order("accuracy_pct"),
+        supabase.from("courses").select("id, name, color"),
+      ]);
+
+      const sessions = rows<StudySessionRow>(sessionData).map(toStudySession);
+      const attempts = rows<QuizAttemptRow>(attemptData);
+      const gaps = rows<KnowledgeGapRow>(gapData).map(toKnowledgeGap);
+      const courses = rows<{ id: string; name: string; color: string }>(courseData);
+
+      const totalMinutes = sessions.reduce((sum, s) => sum + s.minutes, 0);
+      const accuracyPct =
+        attempts.length > 0
+          ? Math.round(attempts.reduce((sum, a) => sum + a.score_pct, 0) / attempts.length)
+          : 0;
+
+      return {
+        totals: {
+          hoursThisWeek: round1(totalMinutes / 60),
+          sessionsThisWeek: sessions.length,
+          accuracyPct,
+          // Nothing writes review logs yet — rateFlashcard only moves SRS state.
+          cardsReviewed: 0,
+          quizzesTaken: attempts.length,
+        },
+        weeklyHours: weeklyHoursFrom(
+          rows<{ minutes: number; started_at: string }>(sessionData),
+        ),
+        accuracyTrend: attempts
+          .slice(0, 6)
+          .reverse()
+          .map((a) => ({ label: dayIso(a.completed_at).slice(5), pct: Math.round(a.score_pct) })),
+        courseMastery: courses.map((c) => {
+          const own = attempts.filter((a) => a.course_id === c.id);
+          return {
+            courseId: c.id,
+            name: c.name,
+            color: c.color as Course["color"],
+            percent:
+              own.length > 0
+                ? Math.round(own.reduce((sum, a) => sum + a.score_pct, 0) / own.length)
+                : 0,
+          };
+        }),
+        gaps,
+        recentSessions: sessions.slice(0, 10),
+      };
+    },
+
+    async getDashboard(): Promise<DashboardData> {
+      const supabase = await db();
+      const now = new Date();
+      const todayKey = localDayIso(now);
+      const weekStartKey = localDayIso(startOfWeek());
+
+      const [courseData, taskData, planData, cardData, sessionData, attemptData, profile] =
+        await Promise.all([
+          supabase.from("courses").select("*").order("created_at"),
+          supabase.from("tasks").select("*").order("deadline"),
+          supabase.from("study_plan_entries").select("*").order("date"),
+          supabase.from("flashcards").select("id, course_id, due_at"),
+          supabase
+            .from("study_sessions")
+            .select("minutes, started_at")
+            .gte("started_at", startOfWeek().toISOString()),
+          supabase
+            .from("quiz_attempts")
+            .select("score_pct")
+            .order("completed_at", { ascending: false })
+            .limit(1),
+          currentProfile(supabase),
+        ]);
+
+      const courses = rows<CourseRow>(courseData).map(toCourse);
+      const tasks = rows<TaskRow>(taskData).map(toTask);
+      const studyPlan = rows<StudyPlanEntryRow>(planData).map(toPlanEntry);
+      const cards = rows<{ id: string; course_id: string; due_at: string }>(cardData);
+      const sessions = rows<{ minutes: number; started_at: string }>(sessionData);
+      const lastAttempt = rows<{ score_pct: number }>(attemptData)[0];
+
+      const dueCount = cards.filter((c) => new Date(c.due_at) <= now).length;
+      const courseNames = new Map(courses.map((c) => [c.id, c.name]));
+
+      const deadlines: DeadlineItem[] = [
+        ...tasks
+          .filter((t) => t.status !== "done" && daysUntil(t.deadline) >= 0)
+          .map((t) => ({
+            id: t.id,
+            kind: "task" as const,
+            title: t.title,
+            courseId: t.courseId ?? "",
+            courseName: t.courseId ? (courseNames.get(t.courseId) ?? t.courseId) : "",
+            dueAt: t.deadline,
+            daysLeft: daysUntil(t.deadline),
+          })),
+        ...courses
+          .filter((c) => c.code)
+          .map((c) => ({
+            id: `exam-${c.id}`,
+            kind: "exam" as const,
+            title: `Thi cuối kỳ ${c.code}`,
+            courseId: c.id,
+            courseName: c.name,
+            dueAt: c.examDate,
+            daysLeft: daysUntil(c.examDate),
+          })),
+      ]
+        .sort((a, b) => a.daysLeft - b.daysLeft)
+        .slice(0, 4);
+
+      const thisWeek = studyPlan.filter(
+        (p) => p.date >= weekStartKey && p.date <= todayKey,
+      );
+      const doneMinutes = thisWeek
+        .filter((p) => p.status === "done")
+        .reduce((sum, p) => sum + p.plannedMinutes, 0);
+      const plannedMinutes = thisWeek.reduce((sum, p) => sum + p.plannedMinutes, 0);
+
+      const stats: FocusStat[] = [
+        {
+          label: "Độ chính xác quiz gần nhất",
+          value: lastAttempt ? `${Math.round(lastAttempt.score_pct)}%` : "—",
+          warn: lastAttempt ? lastAttempt.score_pct < 50 : undefined,
+        },
+        { label: "Thẻ đến hạn", value: `${dueCount} thẻ` },
+      ];
+
+      const nextExam = courses
+        .filter((c) => c.code)
+        .sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
+      if (nextExam) {
+        stats.push({
+          label: `Kỳ thi ${nextExam.code}`,
+          value: `còn ${daysUntil(nextExam.examDate)} ngày`,
+          warn: true,
+        });
+      }
+
+      const primary: FocusAction = {
+        kind: "flashcards",
+        title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
+        detail: "Ôn ngay để giữ chuỗi ngày học.",
+        href: "/review/flashcards",
+        meta: "Khoảng 15 phút",
+      };
+
+      const alternatives: FocusAction[] = [];
+      const nextTask = tasks
+        .filter((t) => t.status !== "done" && daysUntil(t.deadline) >= 0)
+        .sort((a, b) => daysUntil(a.deadline) - daysUntil(b.deadline))[0];
+      if (nextTask) {
+        alternatives.push({
+          kind: "lesson",
+          title: nextTask.title,
+          detail: `Hạn trong ${daysUntil(nextTask.deadline)} ngày.`,
+          href: "/tasks",
+          meta: "Khoảng 30 phút",
+        });
+      }
+      const nextEntry = studyPlan
+        .filter((p) => p.status !== "done" && p.date >= weekStartKey)
+        .sort((a, b) => a.date.localeCompare(b.date))[0];
+      if (nextEntry) {
+        alternatives.push({
+          kind: nextEntry.activity,
+          title: nextEntry.title,
+          detail: "Theo kế hoạch tuần này.",
+          href: "/plan",
+          meta: `Khoảng ${nextEntry.plannedMinutes} phút`,
+        });
+      }
+
+      return {
+        todayFocus: { primary, alternatives, stats },
+        deadlines,
+        weeklyHours: weeklyHoursFrom(sessions),
+        courseProgress: courses.map((c) => {
+          const own = studyPlan.filter((p) => p.courseId === c.id);
+          return {
+            courseId: c.id,
+            name: c.name,
+            color: c.color,
+            percent:
+              own.length > 0
+                ? Math.round((own.filter((p) => p.status === "done").length / own.length) * 100)
+                : 0,
+          };
+        }),
+        completion: {
+          pct: plannedMinutes > 0 ? Math.round((doneMinutes / plannedMinutes) * 100) : 0,
+          doneHours: round1(doneMinutes / 60),
+          plannedHours: round1(plannedMinutes / 60),
+        },
+        streak: { current: profile.streak_current, longest: profile.streak_longest },
+        xp: { total: profile.xp, thisWeek: await xpThisWeek(supabase) },
+      };
+    },
+
+    // ---------- writes ----------
+
+    async createCourse() {
+      throw new Error("createCourse is not implemented yet");
+    },
+    async createMaterial() {
+      throw new Error("createMaterial is not implemented yet");
+    },
+    async setTaskStatus() {
+      throw new Error("setTaskStatus is not implemented yet");
+    },
+    async setPlanEntryStatus() {
+      throw new Error("setPlanEntryStatus is not implemented yet");
+    },
+    async rateFlashcard() {
+      throw new Error("rateFlashcard is not implemented yet");
+    },
+  };
+}
