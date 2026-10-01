@@ -10,7 +10,6 @@ import type { DataProvider } from "../data-provider";
 import { daysUntil } from "../dates";
 import { createSupabaseServerClient } from "./server";
 import {
-  dayIso,
   toCourse,
   toFlashcard,
   toKnowledgeGap,
@@ -354,7 +353,10 @@ export function createSupabaseDataProvider(): DataProvider {
         accuracyTrend: attempts
           .slice(0, 6)
           .reverse()
-          .map((a) => ({ label: dayIso(a.completed_at).slice(5), pct: Math.round(a.score_pct) })),
+          .map((a) => ({
+            label: localDayIso(new Date(a.completed_at)).slice(5),
+            pct: Math.round(a.score_pct),
+          })),
         courseMastery: courses.map((c) => {
           const own = attempts.filter((a) => a.course_id === c.id);
           return {
@@ -433,9 +435,13 @@ export function createSupabaseDataProvider(): DataProvider {
         .sort((a, b) => a.daysLeft - b.daysLeft)
         .slice(0, 4);
 
-      const thisWeek = studyPlan.filter(
-        (p) => p.date >= weekStartKey && p.date <= todayKey,
-      );
+      // p.date is a local-midnight ISO string, whose UTC date part is not the
+      // entry's calendar day — round-trip it back to a local day key before
+      // comparing with weekStartKey/todayKey.
+      const thisWeek = studyPlan.filter((p) => {
+        const dayKey = localDayIso(new Date(p.date));
+        return dayKey >= weekStartKey && dayKey <= todayKey;
+      });
       const doneMinutes = thisWeek
         .filter((p) => p.status === "done")
         .reduce((sum, p) => sum + p.plannedMinutes, 0);
@@ -483,7 +489,11 @@ export function createSupabaseDataProvider(): DataProvider {
         });
       }
       const nextEntry = studyPlan
-        .filter((p) => p.status !== "done" && p.date >= weekStartKey)
+        .filter(
+          (p) =>
+            p.status !== "done" &&
+            localDayIso(new Date(p.date)) >= weekStartKey,
+        )
         .sort((a, b) => a.date.localeCompare(b.date))[0];
       if (nextEntry) {
         alternatives.push({

@@ -1,0 +1,719 @@
+// Behavior tests for the real-mode DataProvider. The Supabase client is fully
+// mocked (./server is vi.mock'd), so these exercise the aggregation logic —
+// joins, window filters, rounding, ordering — without a database.
+// The clock is frozen at Wednesday 2025-01-08 10:00 local; the week window
+// under test is Sunday 2025-01-05 .. Wednesday 2025-01-08.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { createSupabaseDataProvider } from "./provider";
+
+const state = vi.hoisted(() => ({
+  client: undefined as SupabaseClient | undefined,
+}));
+
+vi.mock("./server", () => ({
+  createSupabaseServerClient: async () => state.client,
+}));
+
+const NOW = new Date(2025, 0, 8, 10, 0);
+
+type Row = Record<string, unknown>;
+
+interface QueryResult {
+  data: unknown;
+  error: null;
+}
+
+interface Builder {
+  select(): Builder;
+  eq(col: string, val: unknown): Builder;
+  gte(col: string, val: unknown): Builder;
+  lte(col: string, val: unknown): Builder;
+  order(col: string, opts?: { ascending?: boolean }): Builder;
+  limit(n: number): Builder;
+  maybeSingle(): Builder;
+  then<R>(res: (v: QueryResult) => R, rej: (e: unknown) => R): Promise<R>;
+}
+
+function compare(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  const sa = String(a);
+  const sb = String(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+/** Minimal Postgrest-like client: eq/gte/lte/order/limit/maybeSingle on rows. */
+function makeClient(tables: Record<string, Row[]>): SupabaseClient {
+  const from = (table: string): Builder => {
+    const all = tables[table] ?? [];
+    const filters: Array<{ col: string; pass: (cell: unknown) => boolean }> = [];
+    let orderCol: string | null = null;
+    let ascending = true;
+    let limitCount: number | null = null;
+    let single = false;
+
+    const exec = (): QueryResult => {
+      let matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
+      if (orderCol) {
+        matched = [...matched].sort((a, b) => {
+          const cmp = compare(a[orderCol!], b[orderCol!]);
+          return ascending ? cmp : -cmp;
+        });
+      }
+      if (limitCount !== null) matched = matched.slice(0, limitCount);
+      return single ? { data: matched[0] ?? null, error: null } : { data: matched, error: null };
+    };
+
+    const builder: Builder = {
+      select: () => builder,
+      eq: (col, val) => {
+        filters.push({ col, pass: (cell) => cell === val });
+        return builder;
+      },
+      gte: (col, val) => {
+        filters.push({ col, pass: (cell) => compare(cell, val) >= 0 });
+        return builder;
+      },
+      lte: (col, val) => {
+        filters.push({ col, pass: (cell) => compare(cell, val) <= 0 });
+        return builder;
+      },
+      order: (col, opts) => {
+        orderCol = col;
+        ascending = opts?.ascending !== false;
+        return builder;
+      },
+      limit: (n) => {
+        limitCount = n;
+        return builder;
+      },
+      maybeSingle: () => {
+        single = true;
+        return builder;
+      },
+      then: (res, rej) => Promise.resolve().then(exec).then(res, rej),
+    };
+    return builder;
+  };
+
+  return {
+    auth: { getUser: async () => ({ data: { user: { id: "u1" } }, error: null }) },
+    from,
+  } as unknown as SupabaseClient;
+}
+
+function setTables(tables: Record<string, Row[]>) {
+  state.client = makeClient(tables);
+}
+
+/** Local-noon ISO for a day offset from Sunday 2025-01-05 (keeps the local
+ * calendar day stable in any timezone). */
+function localNoon(offsetFromWeekStart: number): string {
+  return new Date(2025, 0, 5 + offsetFromWeekStart, 12, 0).toISOString();
+}
+
+const profileRow: Row = {
+  id: "u1",
+  display_name: "Toàn",
+  locale: "vi",
+  xp: 120,
+  streak_current: 3,
+  streak_longest: 7,
+  last_active_date: "2025-01-08",
+};
+
+const courseRow = (overrides: Row): Row => ({
+  user_id: "u1",
+  name: "Toán giải tích",
+  code: "MATH201",
+  color: "blue",
+  goal: "Đạt A",
+  exam_date: "2025-01-15",
+  description: "Giải tích 1",
+  created_at: "2025-01-01T00:00:00.000Z",
+  ...overrides,
+});
+
+const flashcardRow = (overrides: Row): Row => ({
+  id: "f1",
+  user_id: "u1",
+  course_id: "c1",
+  lesson_id: "l1",
+  front: "Định nghĩa giới hạn?",
+  back: "…",
+  topic: "Giới hạn",
+  source: "manual",
+  ease: 2.5,
+  interval_days: 1,
+  due_at: "2025-01-07T00:00:00.000Z",
+  reps: 2,
+  lapses: 0,
+  ...overrides,
+});
+
+const attemptRow = (overrides: Row): Row => ({
+  id: "a1",
+  user_id: "u1",
+  quiz_id: "q1",
+  course_id: "c1",
+  score_pct: 40,
+  correct_count: 4,
+  total_count: 10,
+  per_question: null,
+  completed_at: localNoon(2),
+  ...overrides,
+});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("createSupabaseDataProvider — reads", () => {
+  it("getCourses maps rows and turns null code into undefined", async () => {
+    setTables({
+      profiles: [profileRow],
+      courses: [
+        courseRow({ id: "c1" }),
+        courseRow({ id: "c2", code: null, exam_date: null, created_at: "2025-01-02T00:00:00.000Z" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const courses = await provider.getCourses();
+    expect(courses).toHaveLength(2);
+    expect(courses[0].code).toBe("MATH201");
+    // toCourse anchors date-only columns at UTC midnight (TZ-independent).
+    expect(courses[0].examDate).toBe("2025-01-15T00:00:00.000Z");
+    expect(courses[1].code).toBeUndefined();
+  });
+
+  it("getCourse throws when the course is missing", async () => {
+    setTables({ profiles: [profileRow], courses: [courseRow({ id: "c1" })] });
+    const provider = createSupabaseDataProvider();
+    await expect(provider.getCourse("nope")).rejects.toThrow("Course not found: nope");
+  });
+
+  it("getCourse composites materials, lessons, quiz wiring, accuracy and due cards", async () => {
+    setTables({
+      profiles: [profileRow],
+      courses: [courseRow({ id: "c1" })],
+      materials: [
+        {
+          id: "m1",
+          user_id: "u1",
+          course_id: "c1",
+          name: "Slide chương 1",
+          type: "pdf",
+          status: "ready",
+          storage_path: null,
+          raw_text: null,
+          pages: 12,
+          word_count: null,
+          error_message: null,
+          uploaded_at: "2025-01-02T00:00:00.000Z",
+        },
+        {
+          id: "m2",
+          user_id: "u1",
+          course_id: "c1",
+          name: "Slide chương 2",
+          type: "pdf",
+          status: "ready",
+          storage_path: null,
+          raw_text: null,
+          pages: 20,
+          word_count: null,
+          error_message: null,
+          uploaded_at: "2025-01-03T00:00:00.000Z",
+        },
+      ],
+      lessons: [
+        {
+          id: "l1",
+          user_id: "u1",
+          course_id: "c1",
+          material_id: "m1",
+          title: "Giới hạn",
+          summary: "…",
+          estimated_minutes: 30,
+          sections: null,
+          source: "manual",
+          created_at: "2025-01-01T00:00:00.000Z",
+        },
+        {
+          id: "l2",
+          user_id: "u1",
+          course_id: "c1",
+          material_id: "m1",
+          title: "Đạo hàm",
+          summary: "…",
+          estimated_minutes: 25,
+          sections: null,
+          source: "manual",
+          created_at: "2025-01-02T00:00:00.000Z",
+        },
+      ],
+      flashcards: [
+        flashcardRow({ id: "f1", lesson_id: "l1", due_at: "2025-01-07T00:00:00.000Z" }),
+        flashcardRow({ id: "f2", lesson_id: "l1", due_at: "2025-01-20T00:00:00.000Z" }),
+        flashcardRow({ id: "f3", lesson_id: "l2", due_at: "2025-01-06T00:00:00.000Z" }),
+      ],
+      quizzes: [
+        {
+          id: "q1",
+          user_id: "u1",
+          course_id: "c1",
+          lesson_id: "l1",
+          title: "Quiz giới hạn",
+          questions: null,
+          source: "manual",
+          created_at: "2025-01-01T00:00:00.000Z",
+        },
+      ],
+      quiz_attempts: [
+        attemptRow({ id: "a1", score_pct: 40, completed_at: localNoon(1) }),
+        attemptRow({ id: "a2", score_pct: 55, completed_at: localNoon(2) }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const detail = await provider.getCourse("c1");
+    expect(detail.course.id).toBe("c1");
+    expect(detail.materials.map((m) => m.id)).toEqual(["m2", "m1"]);
+    expect(detail.lessons.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(detail.lessons[0].flashcardCount).toBe(2);
+    expect(detail.lessons[0].quizId).toBe("q1");
+    expect(detail.lessons[1].quizId).toBeUndefined();
+    expect(detail.accuracyPct).toBe(48);
+    expect(detail.dueCards).toBe(2);
+  });
+
+  it("getLesson reports flashcard count and quiz wiring; throws when missing", async () => {
+    setTables({
+      profiles: [profileRow],
+      lessons: [
+        {
+          id: "l1",
+          user_id: "u1",
+          course_id: "c1",
+          material_id: "m1",
+          title: "Giới hạn",
+          summary: "…",
+          estimated_minutes: 30,
+          sections: null,
+          source: "manual",
+          created_at: "2025-01-01T00:00:00.000Z",
+        },
+      ],
+      flashcards: [
+        flashcardRow({ id: "f1", lesson_id: "l1" }),
+        flashcardRow({ id: "f2", lesson_id: "l1" }),
+      ],
+      quizzes: [
+        {
+          id: "q1",
+          user_id: "u1",
+          course_id: "c1",
+          lesson_id: "l1",
+          title: "Quiz giới hạn",
+          questions: null,
+          source: "manual",
+          created_at: "2025-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const lesson = await provider.getLesson("l1");
+    expect(lesson.flashcardCount).toBe(2);
+    expect(lesson.quizId).toBe("q1");
+    await expect(provider.getLesson("nope")).rejects.toThrow("Lesson not found: nope");
+  });
+
+  it("getDueFlashcards returns only due cards, ordered by due_at, filterable by course", async () => {
+    setTables({
+      profiles: [profileRow],
+      flashcards: [
+        flashcardRow({ id: "f1", due_at: "2025-01-07T00:00:00.000Z", course_id: "c1" }),
+        flashcardRow({ id: "f2", due_at: "2025-01-06T00:00:00.000Z", course_id: "c2" }),
+        flashcardRow({ id: "f3", due_at: "2025-01-20T00:00:00.000Z", course_id: "c1" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    expect((await provider.getDueFlashcards()).map((f) => f.id)).toEqual(["f2", "f1"]);
+    expect((await provider.getDueFlashcards("c1")).map((f) => f.id)).toEqual(["f1"]);
+  });
+
+  it("getQuiz passes the quiz through; throws when missing", async () => {
+    setTables({
+      profiles: [profileRow],
+      quizzes: [
+        {
+          id: "q1",
+          user_id: "u1",
+          course_id: "c1",
+          lesson_id: "l1",
+          title: "Quiz giới hạn",
+          questions: null,
+          source: "manual",
+          created_at: "2025-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const quiz = await provider.getQuiz("q1");
+    expect(quiz.id).toBe("q1");
+    expect(quiz.title).toBe("Quiz giới hạn");
+    await expect(provider.getQuiz("nope")).rejects.toThrow("Quiz not found: nope");
+  });
+
+  it("getTasks and getStudyPlan map and order rows", async () => {
+    const taskRow = (overrides: Row): Row => ({
+      id: "t1",
+      user_id: "u1",
+      course_id: null,
+      title: "Nộp bài tập",
+      deadline: "2025-01-10",
+      priority: 2,
+      difficulty: 3,
+      estimated_minutes: 45,
+      status: "pending",
+      ...overrides,
+    });
+    const planRow = (overrides: Row): Row => ({
+      id: "p1",
+      user_id: "u1",
+      course_id: "c1",
+      activity: "quiz",
+      title: "Làm bài tập Chương 3",
+      date: "2025-01-07",
+      planned_minutes: 90,
+      status: "pending",
+      ...overrides,
+    });
+    setTables({
+      profiles: [profileRow],
+      tasks: [
+        taskRow({ id: "t1", deadline: "2025-01-10" }),
+        taskRow({ id: "t2", deadline: "2025-01-09", status: "done" }),
+        taskRow({ id: "t3", deadline: "2025-01-01" }),
+      ],
+      study_plan_entries: [
+        planRow({ id: "p1", date: "2025-01-07" }),
+        planRow({ id: "p2", date: "2025-01-06", status: "done", planned_minutes: 60 }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    expect((await provider.getTasks()).map((t) => t.id)).toEqual(["t3", "t2", "t1"]);
+    const plan = await provider.getStudyPlan();
+    expect(plan.map((p) => p.id)).toEqual(["p2", "p1"]);
+    expect(plan[1].title).toBe("Làm bài tập Chương 3");
+    expect(plan[1].plannedMinutes).toBe(90);
+  });
+
+  it("getMaterials orders by recency and filters by course", async () => {
+    const materialRow = (overrides: Row): Row => ({
+      id: "m1",
+      user_id: "u1",
+      course_id: "c1",
+      name: "Slide chương 1",
+      type: "pdf",
+      status: "ready",
+      storage_path: null,
+      raw_text: null,
+      pages: 12,
+      word_count: null,
+      error_message: null,
+      uploaded_at: "2025-01-02T00:00:00.000Z",
+      ...overrides,
+    });
+    setTables({
+      profiles: [profileRow],
+      materials: [
+        materialRow({ id: "m1", course_id: "c1", uploaded_at: "2025-01-02T00:00:00.000Z" }),
+        materialRow({ id: "m2", course_id: "c1", uploaded_at: "2025-01-03T00:00:00.000Z" }),
+        materialRow({ id: "m3", course_id: "c2", uploaded_at: "2025-01-04T00:00:00.000Z" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    expect((await provider.getMaterials()).map((m) => m.id)).toEqual(["m3", "m2", "m1"]);
+    expect((await provider.getMaterials("c2")).map((m) => m.id)).toEqual(["m3"]);
+  });
+
+  it("getReviewSuggestions surfaces open gaps ordered by accuracy", async () => {
+    const gapRow = (overrides: Row): Row => ({
+      id: "g1",
+      user_id: "u1",
+      course_id: "c1",
+      topic: "Tích phân",
+      accuracy_pct: 35,
+      severity: "high",
+      status: "open",
+      last_seen_at: "2025-01-07T00:00:00.000Z",
+      ...overrides,
+    });
+    setTables({
+      profiles: [profileRow],
+      courses: [courseRow({ id: "c1", name: "Toán giải tích" })],
+      knowledge_gaps: [
+        gapRow({ id: "g2", topic: "Hàm số", accuracy_pct: 60, severity: "medium" }),
+        gapRow({ id: "g1", topic: "Tích phân", accuracy_pct: 35, severity: "high" }),
+        gapRow({ id: "g3", topic: "Đạo hàm", accuracy_pct: 20, status: "closed" }),
+      ],
+      flashcards: [
+        flashcardRow({ id: "f1", course_id: "c1" }),
+        flashcardRow({ id: "f2", course_id: "c1" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const suggestions = await provider.getReviewSuggestions();
+    expect(suggestions).toHaveLength(2);
+    expect(suggestions[0].id).toBe("g1");
+    expect(suggestions[0].kind).toBe("gap");
+    expect(suggestions[0].title).toBe("Vá lỗ hổng: Tích phân");
+    expect(suggestions[0].meta).toBe("Toán giải tích");
+    expect(suggestions[0].href).toBe("/review/flashcards");
+  });
+
+  it("getReviewSuggestions falls back to the course with the most due cards", async () => {
+    setTables({
+      profiles: [profileRow],
+      courses: [
+        courseRow({ id: "c1", name: "Toán giải tích" }),
+        courseRow({ id: "c2", name: "Vật lý", created_at: "2025-01-02T00:00:00.000Z" }),
+      ],
+      knowledge_gaps: [],
+      flashcards: [
+        flashcardRow({ id: "f1", course_id: "c1" }),
+        flashcardRow({ id: "f2", course_id: "c1" }),
+        flashcardRow({ id: "f3", course_id: "c2", due_at: "2025-01-20T00:00:00.000Z" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const suggestions = await provider.getReviewSuggestions();
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0].id).toBe("due-c1");
+    expect(suggestions[0].title).toBe("Ôn 2 thẻ đến hạn");
+    expect(suggestions[0].meta).toBe("Toán giải tích");
+  });
+
+  it("getProgress aggregates totals, weekly hours, trend order and course mastery", async () => {
+    const sessionRow = (offset: number, minutes: number): Row => ({
+      id: `s${offset}`,
+      user_id: "u1",
+      course_id: "c1",
+      minutes,
+      started_at: localNoon(offset),
+    });
+    setTables({
+      profiles: [profileRow],
+      courses: [
+        courseRow({ id: "c1", name: "Toán giải tích" }),
+        courseRow({ id: "c2", name: "Vật lý", created_at: "2025-01-02T00:00:00.000Z" }),
+      ],
+      // Mon 30 + Tue 45 = 75 min this week; last week's session is filtered out.
+      study_sessions: [sessionRow(1, 30), sessionRow(2, 45), sessionRow(-6, 60)],
+      quiz_attempts: [
+        // This week, newest first in the query result.
+        attemptRow({ id: "a7", score_pct: 70, completed_at: localNoon(3) }),
+        attemptRow({ id: "a6", score_pct: 65, completed_at: localNoon(2) }),
+        attemptRow({ id: "a5", score_pct: 55, completed_at: localNoon(1) }),
+        attemptRow({ id: "a4", score_pct: 80, completed_at: localNoon(0) }),
+        attemptRow({ id: "a3", score_pct: 60, completed_at: localNoon(-1) }),
+        attemptRow({ id: "a2", score_pct: 40, completed_at: localNoon(-2) }),
+        attemptRow({ id: "a1", score_pct: 50, completed_at: localNoon(-3) }),
+        attemptRow({ id: "a0", score_pct: 100, course_id: "c2", completed_at: localNoon(-8) }),
+      ],
+      knowledge_gaps: [
+        {
+          id: "g1",
+          user_id: "u1",
+          course_id: "c1",
+          topic: "Tích phân",
+          accuracy_pct: 35,
+          severity: "high",
+          status: "open",
+          last_seen_at: "2025-01-07T00:00:00.000Z",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const progress = await provider.getProgress();
+    expect(progress.totals.hoursThisWeek).toBe(1.3);
+    expect(progress.totals.sessionsThisWeek).toBe(2);
+    expect(progress.totals.quizzesTaken).toBe(8);
+    expect(progress.totals.accuracyPct).toBe(65);
+    expect(progress.totals.cardsReviewed).toBe(0);
+    expect(progress.weeklyHours[1].hours).toBe(0.5);
+    expect(progress.weeklyHours[2].hours).toBe(0.8); // round1(45/60)
+    // 6 most recent attempts, re-ordered oldest → newest.
+    expect(progress.accuracyTrend.map((p) => p.pct)).toEqual([40, 60, 80, 55, 65, 70]);
+    expect(progress.courseMastery.map((m) => [m.courseId, m.percent])).toEqual([
+      ["c1", 60],
+      ["c2", 100],
+    ]);
+    expect(progress.gaps[0].topic).toBe("Tích phân");
+    expect(progress.recentSessions).toHaveLength(2);
+  });
+
+  it("getDashboard composites focus, deadlines, completion, streak and xp", async () => {
+    const planRow = (overrides: Row): Row => ({
+      id: "p1",
+      user_id: "u1",
+      course_id: "c1",
+      activity: "quiz",
+      title: "Làm bài tập Chương 3",
+      date: "2025-01-07",
+      planned_minutes: 90,
+      status: "pending",
+      ...overrides,
+    });
+    setTables({
+      profiles: [profileRow],
+      courses: [
+        courseRow({ id: "c1" }),
+        courseRow({ id: "c2", code: null, exam_date: null, created_at: "2025-01-02T00:00:00.000Z" }),
+      ],
+      tasks: [
+        {
+          id: "t1",
+          user_id: "u1",
+          course_id: "c1",
+          title: "Nộp bài tập",
+          deadline: "2025-01-10",
+          priority: 2,
+          difficulty: 3,
+          estimated_minutes: 45,
+          status: "pending",
+        },
+        {
+          id: "t2",
+          user_id: "u1",
+          course_id: null,
+          title: "Đã xong",
+          deadline: "2025-01-09",
+          priority: 1,
+          difficulty: 1,
+          estimated_minutes: 30,
+          status: "done",
+        },
+        {
+          id: "t3",
+          user_id: "u1",
+          course_id: null,
+          title: "Quá hạn",
+          deadline: "2025-01-01",
+          priority: 1,
+          difficulty: 1,
+          estimated_minutes: 30,
+          status: "pending",
+        },
+      ],
+      study_plan_entries: [
+        planRow({ id: "p1", date: "2025-01-06", status: "done", planned_minutes: 60, activity: "lesson" }),
+        planRow({ id: "p2", date: "2025-01-07", planned_minutes: 90, activity: "quiz" }),
+        planRow({ id: "p3", date: "2025-01-12", course_id: "c2", planned_minutes: 60 }),
+      ],
+      study_sessions: [
+        { id: "s1", user_id: "u1", course_id: "c1", minutes: 30, started_at: localNoon(1) },
+        { id: "s2", user_id: "u1", course_id: "c1", minutes: 45, started_at: localNoon(2) },
+      ],
+      flashcards: [
+        flashcardRow({ id: "f1", due_at: "2025-01-07T00:00:00.000Z" }),
+        flashcardRow({ id: "f2", due_at: "2025-01-06T00:00:00.000Z" }),
+        flashcardRow({ id: "f3", due_at: "2025-01-20T00:00:00.000Z" }),
+      ],
+      quiz_attempts: [attemptRow({ id: "a1", score_pct: 40, completed_at: localNoon(2) })],
+      xp_ledger: [
+        { id: "x1", user_id: "u1", amount: 20, awarded_at: localNoon(1), reason: "quiz" },
+        { id: "x2", user_id: "u1", amount: 30, awarded_at: localNoon(2), reason: "quiz" },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const board = await provider.getDashboard();
+
+    expect(board.todayFocus.primary.kind).toBe("flashcards");
+    expect(board.todayFocus.primary.title).toBe("Ôn 2 thẻ flashcard đến hạn");
+    expect(board.todayFocus.primary.href).toBe("/review/flashcards");
+
+    const [altTask, altPlan] = board.todayFocus.alternatives;
+    expect(altTask.title).toBe("Nộp bài tập");
+    expect(altTask.detail).toBe("Hạn trong 2 ngày.");
+    expect(altPlan.title).toBe("Làm bài tập Chương 3");
+    expect(altPlan.meta).toBe("Khoảng 90 phút");
+
+    expect(board.todayFocus.stats.some((s) => s.value === "40%")).toBe(true);
+    expect(board.todayFocus.stats.some((s) => s.label === "Kỳ thi MATH201" && s.value === "còn 7 ngày")).toBe(true);
+
+    expect(board.deadlines).toHaveLength(2);
+    expect(board.deadlines[0]).toMatchObject({ kind: "task", title: "Nộp bài tập", daysLeft: 2 });
+    expect(board.deadlines[1]).toMatchObject({ kind: "exam", daysLeft: 7 });
+
+    expect(board.weeklyHours[1].hours).toBe(0.5);
+    expect(board.weeklyHours[2].hours).toBe(0.8); // round1(45/60)
+
+    expect(board.courseProgress.map((c) => [c.courseId, c.percent])).toEqual([
+      ["c1", 50],
+      ["c2", 0],
+    ]);
+
+    expect(board.completion).toEqual({ pct: 40, doneHours: 1, plannedHours: 2.5 });
+    expect(board.streak).toEqual({ current: 3, longest: 7 });
+    expect(board.xp).toEqual({ total: 120, thisWeek: 50 });
+  });
+
+  // Known defect: the week window compares dayIso() timestamps (whose date
+  // part is off by one day in UTC+ zones) against "YYYY-MM-DD" keys, so the
+  // week-start day (UTC+) or today (UTC≤0) always drops out. This test pins
+  // the *intended* behavior; flip it to `it` after fixing provider.ts.
+  it("getDashboard counts plan entries on the week-start day and today", async () => {
+    const planRow = (date: string): Row => ({
+      id: `p-${date}`,
+      user_id: "u1",
+      course_id: "c1",
+      activity: "lesson",
+      title: "Học bài",
+      date,
+      planned_minutes: 60,
+      status: "done",
+    });
+    setTables({
+      profiles: [profileRow],
+      study_plan_entries: [planRow("2025-01-05"), planRow("2025-01-08")],
+    });
+    const provider = createSupabaseDataProvider();
+    const board = await provider.getDashboard();
+    expect(board.completion.plannedHours).toBe(2);
+    expect(board.completion.doneHours).toBe(2);
+  });
+
+  // Known defect: accuracyTrend labels use dayIso(x).slice(5) on a full ISO
+  // timestamp, rendering e.g. "01-07T17:00:00.000Z" on the chart axis.
+  it("getProgress renders short MM-DD accuracy trend labels", async () => {
+    setTables({
+      profiles: [profileRow],
+      quiz_attempts: [
+        attemptRow({ id: "a1", score_pct: 70, completed_at: "2025-01-07T12:00:00.000Z" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const progress = await provider.getProgress();
+    expect(progress.accuracyTrend[0].label).toMatch(/^\d{2}-\d{2}$/);
+  });
+});
+
+describe("createSupabaseDataProvider — writes", () => {
+  it("write methods throw explicit not-implemented guards", async () => {
+    setTables({ profiles: [profileRow] });
+    const provider = createSupabaseDataProvider();
+    await expect(provider.createCourse({ name: "X" } as never)).rejects.toThrow(/not implemented/);
+    await expect(provider.createMaterial({ name: "X" } as never)).rejects.toThrow(/not implemented/);
+    await expect(provider.setTaskStatus("t1", "done")).rejects.toThrow(/not implemented/);
+    await expect(provider.setPlanEntryStatus("p1", "done")).rejects.toThrow(/not implemented/);
+    await expect(provider.rateFlashcard("f1", "good")).rejects.toThrow(/not implemented/);
+  });
+});
