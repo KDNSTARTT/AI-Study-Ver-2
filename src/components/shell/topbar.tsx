@@ -4,6 +4,7 @@ import { Flame, Lightning } from "@phosphor-icons/react/dist/ssr";
 import type { Profile } from "@/lib/types";
 
 import LanguageSwitcher from "./language-switcher";
+import SignOutButton from "@/components/auth/sign-out-button";
 
 function greetingKey(hour: number): "greetingMorning" | "greetingAfternoon" | "greetingEvening" {
   if (hour < 12) return "greetingMorning";
@@ -31,6 +32,7 @@ export default async function Topbar({ profile }: { profile: Profile }) {
           {t("xp", { count: xp })}
         </span>
         <LanguageSwitcher />
+        <SignOutButton />
       </div>
     </header>
   );
