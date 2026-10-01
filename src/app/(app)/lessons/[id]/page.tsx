@@ -1,0 +1,94 @@
+import { ArrowLeft, Cards, Exam, Sparkle, Timer } from "@phosphor-icons/react/dist/ssr";
+import { getTranslations } from "next-intl/server";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import LessonSections from "@/components/lessons/lesson-sections";
+import { getDataProvider } from "@/lib/data-provider";
+import type { ContentSource, Lesson } from "@/lib/types";
+
+async function loadLesson(id: string): Promise<Lesson | null> {
+  try {
+    return await getDataProvider().getLesson(id);
+  } catch {
+    return null;
+  }
+}
+
+const SOURCE_KEY: Record<ContentSource, string> = {
+  ai: "sourceAi",
+  manual: "sourceManual",
+  ai_edited: "sourceAiEdited",
+};
+
+export default async function LessonPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const lesson = await loadLesson(id);
+  if (!lesson) notFound();
+
+  const [materials, t, tCommon] = await Promise.all([
+    getDataProvider().getMaterials(lesson.courseId),
+    getTranslations("lessons"),
+    getTranslations("common"),
+  ]);
+  const materialName = materials.find((m) => m.id === lesson.materialId)?.name;
+
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <Link
+        href={`/courses/${lesson.courseId}`}
+        className="text-muted hover:text-primary inline-flex w-fit cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+      >
+        <ArrowLeft size={14} aria-hidden />
+        {t("backToCourse")}
+      </Link>
+
+      <header className="card flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            title={t("aiEditHint")}
+            className="bg-primary-soft text-primary inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-extrabold"
+          >
+            <Sparkle size={12} weight="fill" aria-hidden />
+            {tCommon(SOURCE_KEY[lesson.source])}
+          </span>
+          {materialName && (
+            <span className="bg-surface-2 text-muted rounded-full px-2.5 py-1 text-[11.5px] font-extrabold">
+              {t("fromMaterial")}: {materialName}
+            </span>
+          )}
+        </div>
+
+        <h1 className="font-display text-ink text-[22px] leading-tight font-bold">
+          {lesson.title}
+        </h1>
+        <p className="text-ink-2 text-[14px] font-semibold">{lesson.summary}</p>
+
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <span className="bg-surface-2 text-ink-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-extrabold">
+            <Timer size={14} aria-hidden />
+            {tCommon("minutes", { count: lesson.estimatedMinutes })}
+          </span>
+          <span className="bg-surface-2 text-ink-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-extrabold">
+            <Cards size={14} aria-hidden />
+            {t("cardCount", { count: lesson.flashcardCount })}
+          </span>
+          <div className="ml-auto flex flex-wrap gap-2.5">
+            <Link href="/review/flashcards" className="btn btn-primary">
+              <Cards size={16} aria-hidden />
+              {t("studyCta")}
+            </Link>
+            {lesson.quizId && (
+              <Link href={`/quiz/${lesson.quizId}`} className="btn btn-secondary">
+                <Exam size={16} aria-hidden />
+                {t("quizCta")}
+              </Link>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <LessonSections sections={lesson.sections} />
+    </div>
+  );
+}

@@ -1,0 +1,35 @@
+import { Books } from "@phosphor-icons/react/dist/ssr";
+import { getTranslations } from "next-intl/server";
+
+import CourseCard from "@/components/courses/course-card";
+import PageHeader from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/state-blocks";
+import { getDataProvider } from "@/lib/data-provider";
+
+export default async function CoursesPage() {
+  const [courses, t] = await Promise.all([
+    getDataProvider().getCourses(),
+    getTranslations("courses"),
+  ]);
+
+  return (
+    <div>
+      <PageHeader
+        title={t("title")}
+        subtitle={t("subtitle")}
+        count={t("count", { count: courses.length })}
+      />
+      {courses.length === 0 ? (
+        <section className="card">
+          <EmptyState title={t("emptyCourses")} hint={t("emptyCoursesHint")} icon={<Books size={26} aria-hidden />} />
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 gap-[18px] md:grid-cols-2 xl:grid-cols-3">
+          {courses.map((course) => (
+            <CourseCard key={course.id} course={course} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

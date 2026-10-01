@@ -1,0 +1,202 @@
+@import "tailwindcss";
+
+/*
+  Design tokens — project source of truth
+  Palette "Energetic Tangerine" · Claymorphism · Direction A "Refined Playful"
+  Never invent values here that are not part of the design tokens.
+*/
+:root {
+  --bg: #faf7f2;
+  --surface: #ffffff;
+  --surface-2: #f5f0e8;
+  --border: #ebe2d6;
+  --ink: #2a2119;
+  --ink-2: #5a4f42;
+  --muted: #7a6c5a;
+
+  --primary: #c94a08;
+  --primary-hover: #ab3d04;
+  --primary-soft: #fae9db;
+
+  --red: #c43a21;
+  --red-soft: #fbe9e4;
+  --amber: #a9740f;
+  --amber-soft: #faf0d9;
+  --green: #1b7f4d;
+  --green-soft: #e5f3ea;
+
+  --r-card: 20px;
+  --r-core: 14px;
+  --r-btn: 12px;
+  --r-pill: 999px;
+
+  --shadow-card: 0 1px 2px rgba(42, 33, 25, 0.05), 0 16px 36px -20px rgba(42, 33, 25, 0.16);
+  --shadow-clay: 0 10px 22px -10px rgba(201, 74, 8, 0.55), inset 0 -3px 0 rgba(140, 50, 3, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --shadow-clay-press: 0 4px 10px -6px rgba(201, 74, 8, 0.5), inset 0 -2px 0 rgba(140, 50, 3, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --ease-clay: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Expose tokens to Tailwind utilities: bg-primary, text-muted, font-display... */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-soft: var(--primary-soft);
+  --color-red: var(--red);
+  --color-red-soft: var(--red-soft);
+  --color-amber: var(--amber);
+  --color-amber-soft: var(--amber-soft);
+  --color-green: var(--green);
+  --color-green-soft: var(--green-soft);
+  --font-display: var(--font-baloo), "Segoe UI", system-ui, sans-serif;
+  --font-body: var(--font-nunito), "Segoe UI", system-ui, sans-serif;
+}
+
+body {
+  font-family: var(--font-nunito), "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.5;
+  min-height: 100vh;
+  background:
+    radial-gradient(900px 520px at -8% -12%, rgba(201, 74, 8, 0.09), transparent 60%),
+    radial-gradient(760px 480px at 106% 108%, rgba(169, 116, 15, 0.08), transparent 62%),
+    var(--bg);
+}
+
+/* paper grain, fixed, non-interactive */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* ---------- Shared primitives (values from the design tokens) ---------- */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-card);
+  padding: 20px 22px;
+}
+
+.card-title {
+  font-family: var(--font-baloo), "Segoe UI", system-ui, sans-serif;
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.1px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-baloo), "Segoe UI", system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 15px;
+  padding: 10px 20px;
+  border-radius: var(--r-btn);
+  border: none;
+  cursor: pointer;
+  transition:
+    transform 0.2s var(--ease-clay),
+    box-shadow 0.2s var(--ease-clay),
+    background 0.2s var(--ease-clay);
+}
+.btn:active {
+  transform: translateY(2px);
+}
+.btn-primary {
+  background: var(--primary);
+  color: #fff;
+  box-shadow: var(--shadow-clay);
+}
+.btn-primary:hover {
+  background: var(--primary-hover);
+}
+.btn-primary:active {
+  box-shadow: var(--shadow-clay-press);
+}
+.btn-primary:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-clay), 0 0 0 3.5px var(--primary-soft);
+}
+.btn-secondary {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  box-shadow:
+    0 2px 6px rgba(42, 33, 25, 0.06),
+    inset 0 -2px 0 rgba(42, 33, 25, 0.04);
+}
+.btn-secondary:hover {
+  background: var(--surface-2);
+}
+.btn-secondary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3.5px var(--primary-soft);
+}
+.btn-ghost {
+  background: transparent;
+  color: var(--primary);
+}
+.btn-ghost:hover {
+  background: var(--primary-soft);
+}
+.btn-danger {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.btn-danger:hover {
+  background: #f3d9d9;
+}
+
+.input {
+  width: 100%;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--r-btn);
+  padding: 10px 13px;
+  outline: none;
+  box-shadow: inset 0 -2px 0 rgba(42, 33, 25, 0.04);
+  transition:
+    border-color 0.18s var(--ease-clay),
+    box-shadow 0.18s var(--ease-clay);
+}
+.input::placeholder {
+  color: var(--muted);
+  font-weight: 600;
+}
+.input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3.5px var(--primary-soft);
+}

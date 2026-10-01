@@ -1,0 +1,1096 @@
+// Mock data: plausible, Vietnamese, intentionally not "too clean"
+// (9.4 hours, 42% accuracy). Dates are computed relative to today so the
+// prototype always shows fresh deadlines. Nothing here persists.
+
+import type { DataProvider } from "../data-provider";
+import type {
+  Course,
+  DashboardData,
+  DayHours,
+  Flashcard,
+  KnowledgeGap,
+  Lesson,
+  Material,
+  ProgressData,
+  Quiz,
+  ReviewSuggestion,
+  SrsRating,
+  StudyPlanEntry,
+  StudySession,
+  Task,
+} from "../types";
+
+const WEEKDAY_LABELS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"] as const;
+
+function isoDate(daysFromToday: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysFromToday);
+  return d.toISOString();
+}
+
+function todayLabel(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return WEEKDAY_LABELS[d.getDay()];
+}
+
+// ---------- Courses ----------
+
+const courses: Course[] = [
+  {
+    id: "course-calc2",
+    name: "Giải tích 2",
+    code: "MI2021",
+    color: "primary",
+    goal: "Điểm A (8.5 trở lên)",
+    examDate: isoDate(5),
+    description: "Chuỗi số, hàm nhiều biến, tích phân bội và ứng dụng.",
+  },
+  {
+    id: "course-dsa",
+    name: "Cấu trúc dữ liệu và thuật toán",
+    code: "IT3100",
+    color: "amber",
+    goal: "Hoàn thành 80% bài tập",
+    examDate: isoDate(12),
+    description: "Danh sách, cây, đồ thị, chiến lược thiết kế thuật toán.",
+  },
+  {
+    id: "course-marx",
+    name: "Triết học Mác-Lênin",
+    code: "SS1013",
+    color: "green",
+    goal: "Đạt 65% trở lên",
+    examDate: isoDate(21),
+    description: "Chủ nghĩa duy vật biện chứng và duy vật lịch sử.",
+  },
+  {
+    id: "course-prob",
+    name: "Xác suất thống kê",
+    code: "MI2020",
+    color: "primary",
+    goal: "Không rớt giữa kỳ",
+    examDate: isoDate(9),
+    description: "Biến ngẫu nhiên, phân phối, ước lượng và kiểm định.",
+  },
+];
+
+// ---------- Materials ----------
+
+const materials: Material[] = [
+  {
+    id: "mat-c1-ch1",
+    courseId: "course-calc2",
+    name: "Giáo trình chương 1: Chuỗi số",
+    type: "pdf",
+    status: "analyzed",
+    pages: 24,
+    uploadedAt: isoDate(-3),
+  },
+  {
+    id: "mat-c1-ch4",
+    courseId: "course-calc2",
+    name: "Slide chương 4: Hàm nhiều biến",
+    type: "pdf",
+    status: "analyzed",
+    pages: 31,
+    uploadedAt: isoDate(-6),
+  },
+  {
+    id: "mat-c1-notes",
+    courseId: "course-calc2",
+    name: "Ghi chú ôn thi giữa kỳ",
+    type: "txt",
+    status: "error",
+    wordCount: 1840,
+    uploadedAt: isoDate(-1),
+    errorMessage: "Tệp mã hóa không đọc được, vui lòng tải lên bản khác.",
+  },
+  {
+    id: "mat-c2-graph",
+    courseId: "course-dsa",
+    name: "Bài giảng cây và đồ thị",
+    type: "docx",
+    status: "analyzed",
+    pages: 18,
+    uploadedAt: isoDate(-4),
+  },
+  {
+    id: "mat-c2-paste",
+    courseId: "course-dsa",
+    name: "Tóm tắt độ phức tạp (dán văn bản)",
+    type: "paste",
+    status: "analyzed",
+    wordCount: 960,
+    uploadedAt: isoDate(-2),
+  },
+  {
+    id: "mat-c3-ch1",
+    courseId: "course-marx",
+    name: "Giáo trình chương 1: Vật chất và ý thức",
+    type: "pdf",
+    status: "processing",
+    pages: 15,
+    uploadedAt: isoDate(0),
+  },
+  {
+    id: "mat-c4-paste",
+    courseId: "course-prob",
+    name: "Đề cương giữa kỳ (dán văn bản)",
+    type: "paste",
+    status: "pending",
+    wordCount: 2310,
+    uploadedAt: isoDate(0),
+  },
+];
+
+// ---------- Lessons ----------
+
+const lessons: Lesson[] = [
+  {
+    id: "lesson-c1-ch1",
+    courseId: "course-calc2",
+    materialId: "mat-c1-ch1",
+    title: "Chuỗi số: hội tụ và phân kỳ",
+    summary:
+      "Định nghĩa chuỗi số, chuỗi dương và các tiêu chuẩn hội tụ thường gặp trong đề thi.",
+    estimatedMinutes: 35,
+    sections: [
+      {
+        heading: "Chuỗi số là gì",
+        paragraphs: [
+          "Cho dãy số (aₙ), biểu thức a₁ + a₂ + ... + aₙ + ... được gọi là chuỗi số. Tổng riêng thứ n là Sₙ = a₁ + ... + aₙ.",
+          "Nếu dãy tổng riêng (Sₙ) có giới hạn hữu hạn S thì chuỗi hội tụ, ngược lại chuỗi phân kỳ. Điều kiện cần để chuỗi hội tụ là lim aₙ = 0, nhưng điều kiện này chưa đủ.",
+        ],
+        keyPoints: [
+          "Hội tụ nghĩa là dãy tổng riêng Sₙ có giới hạn hữu hạn",
+          "lim aₙ = 0 là điều kiện cần, không phải điều kiện đủ",
+        ],
+      },
+      {
+        heading: "Chuỗi dương và tiêu chuẩn so sánh",
+        paragraphs: [
+          "Với chuỗi có số hạng không âm, ta có thể dùng tiêu chuẩn so sánh: nếu 0 ≤ aₙ ≤ bₙ và Σbₙ hội tụ thì Σaₙ hội tụ.",
+          "Chuỗi so sánh thường dùng nhất là chuỗi hình học Σqⁿ (hội tụ khi |q| < 1) và chuỗi p Σ1/nᵖ (hội tụ khi p > 1).",
+        ],
+        keyPoints: [
+          "Σqⁿ hội tụ khi |q| < 1, phân kỳ khi |q| ≥ 1",
+          "Σ1/nᵖ hội tụ khi p > 1, phân kỳ khi p ≤ 1",
+        ],
+      },
+      {
+        heading: "Tiêu chuẩn D'Alembert và Cauchy",
+        paragraphs: [
+          "Tiêu chuẩn D'Alembert: nếu lim aₙ₊₁/aₙ = q < 1 thì chuỗi hội tụ, q > 1 thì phân kỳ. Tiêu chuẩn Cauchy (căn thức): lim ⁿ√aₙ = q với ý nghĩa tương tự.",
+          "Khi giới hạn bằng 1 thì cả hai tiêu chuẩn không kết luận, phải đổi sang tiêu chuẩn so sánh hoặc tích phân.",
+        ],
+        keyPoints: [
+          "D'Alembert hiệu quả với aₙ chứa giai thừa hoặc luỹ thừa",
+          "Giới hạn bằng 1: tiêu chuẩn không kết luận",
+        ],
+      },
+    ],
+    flashcardCount: 12,
+    quizId: "quiz-c1-ch1",
+    source: "ai",
+    createdAt: isoDate(-3),
+  },
+  {
+    id: "lesson-c2-graph",
+    courseId: "course-dsa",
+    materialId: "mat-c2-graph",
+    title: "Đồ thị: biểu diễn và duyệt BFS, DFS",
+    summary:
+      "Ba cách biểu diễn đồ thị và hai thuật toán duyệt cơ bản kèm độ phức tạp.",
+    estimatedMinutes: 40,
+    sections: [
+      {
+        heading: "Biểu diễn đồ thị",
+        paragraphs: [
+          "Đồ thị có thể biểu diễn bằng ma trận kề, danh sách kề hoặc danh sách cạnh. Ma trận kề tốn O(V²) bộ nhớ nhưng tra cứu cạnh trong O(1).",
+          "Danh sách kề tốn O(V + E) bộ nhớ, phù hợp với đồ thị thưa, và là lựa chọn mặc định trong bài tập lập trình.",
+        ],
+        keyPoints: [
+          "Ma trận kề: tra cứu O(1), bộ nhớ O(V²)",
+          "Danh sách kề: bộ nhớ O(V + E), hợp đồ thị thưa",
+        ],
+      },
+      {
+        heading: "Duyệt theo chiều rộng BFS",
+        paragraphs: [
+          "BFS dùng hàng đợi, duyệt theo lớp: đỉnh gần nguồn trước. Ứng dụng quan trọng nhất là tìm đường đi ngắn nhất trên đồ thị không trọng số.",
+          "Độ phức tạp là O(V + E) khi dùng danh sách kề, mỗi đỉnh và mỗi cạnh chỉ được xét một lần.",
+        ],
+        keyPoints: ["BFS dùng hàng đợi", "Tìm đường ngắn nhất vô trọng số, O(V + E)"],
+      },
+      {
+        heading: "Duyệt theo chiều sâu DFS",
+        paragraphs: [
+          "DFS dùng ngăn xếp hoặc cài đặt đệ quy, đi sâu hết một nhánh rồi quay lại. Ứng dụng: tìm thành phần liên thông, sắp xếp topo, chu trình.",
+          "DFS cũng có độ phức tạp O(V + E) nhưng thứ tự thăm khác BFS, không dùng để tìm đường ngắn nhất.",
+        ],
+        keyPoints: ["DFS dùng ngăn xếp hoặc đệ quy", "Sắp xếp topo chỉ có trên DAG"],
+      },
+    ],
+    flashcardCount: 9,
+    quizId: "quiz-c2-graph",
+    source: "ai",
+    createdAt: isoDate(-4),
+  },
+  {
+    id: "lesson-c3-ch1",
+    courseId: "course-marx",
+    materialId: "mat-c3-ch1",
+    title: "Vật chất và ý thức",
+    summary: "Định nghĩa vật chất của Lênin, đặc tính của vật chất và mối quan hệ với ý thức.",
+    estimatedMinutes: 25,
+    sections: [
+      {
+        heading: "Định nghĩa vật chất",
+        paragraphs: [
+          "Vật chất là một phạm trù triết học dùng để chỉ thực tại khách quan được đem lại cho con người trong cảm giác, được cảm giác của chúng ta chép lại, chụp lại, phản ánh, và tồn tại không lệ thuộc vào cảm giác.",
+          "Ý nghĩa: giải quyết mặt thứ nhất của vấn đề cơ bản triết học, chống chủ nghĩa duy tâm và chủ nghĩa khoái cảm thô thiển.",
+        ],
+        keyPoints: [
+          "Thuộc tính cơ bản nhất của vật chất là tồn tại khách quan",
+          "Phạm trù vật chất rộng hơn khái niệm vật thể",
+        ],
+      },
+      {
+        heading: "Ý thức và nguồn gốc của ý thức",
+        paragraphs: [
+          "Ý thức là sự phản ánh năng động, sáng tạo thế giới khách quan vào bộ óc con người. Nguồn gốc tự nhiên là bộ óc người, nguồn gốc xã hội là thực tiễn.",
+          "Ý thức tác động trở lại vật chất thông qua hoạt động thực tiễn của con người, đây là mặt thứ hai của vấn đề cơ bản triết học.",
+        ],
+        keyPoints: [
+          "Ý thức: phản ánh năng động, sáng tạo",
+          "Thực tiễn là nguồn gốc xã hội của ý thức",
+        ],
+      },
+    ],
+    flashcardCount: 8,
+    source: "ai",
+    createdAt: isoDate(-2),
+  },
+];
+
+// ---------- Flashcards ----------
+
+function card(
+  id: string,
+  courseId: string,
+  lessonId: string | undefined,
+  topic: string,
+  front: string,
+  back: string,
+  dueInDays: number,
+  intervalDays: number,
+  ease = 2.5,
+  reps = 3,
+  lapses = 0,
+): Flashcard {
+  return {
+    id,
+    courseId,
+    lessonId,
+    topic,
+    front,
+    back,
+    source: "ai",
+    srs: { ease, intervalDays, dueAt: isoDate(dueInDays), reps, lapses },
+  };
+}
+
+const flashcards: Flashcard[] = [
+  card(
+    "fc-1",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Chuỗi số dương",
+    "Phát biểu tiêu chuẩn so sánh với chuỗi p",
+    "So sánh với Σ1/nᵖ: chuỗi hội tụ khi p > 1, phân kỳ khi p ≤ 1.",
+    -1,
+    1,
+    2.3,
+    2,
+    1,
+  ),
+  card(
+    "fc-2",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Chuỗi số dương",
+    "Chuỗi hình học Σqⁿ hội tụ khi nào?",
+    "Hội tụ khi |q| < 1; phân kỳ khi |q| ≥ 1.",
+    0,
+    3,
+  ),
+  card(
+    "fc-3",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Chuỗi số dương",
+    "Điều kiện cần để chuỗi Σaₙ hội tụ?",
+    "lim aₙ = 0. Điều kiện này chưa đủ: chuỗi điều hòa Σ1/n có lim aₙ = 0 nhưng phân kỳ.",
+    0,
+    4,
+    2.6,
+    4,
+  ),
+  card(
+    "fc-4",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Tiêu chuẩn D'Alembert",
+    "Tiêu chuẩn D'Alembert kết luận gì khi lim aₙ₊₁/aₙ = 1?",
+    "Không kết luận, phải dùng tiêu chuẩn khác như so sánh hoặc tích phân.",
+    0,
+    2,
+    2.2,
+    2,
+    1,
+  ),
+  card(
+    "fc-5",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Tiêu chuẩn Cauchy",
+    "Tiêu chuẩn Cauchy (căn thức) dùng lim nào?",
+    "lim ⁿ√aₙ: nhỏ hơn 1 hội tụ, lớn hơn 1 phân kỳ, bằng 1 không kết luận.",
+    1,
+    5,
+  ),
+  card(
+    "fc-6",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Chuỗi số bất kỳ",
+    "Hội tụ tuyệt đối của chuỗi Σaₙ nghĩa là gì?",
+    "Chuỗi Σ|aₙ| hội tụ. Hội tụ tuyệt đối kéo theo hội tụ thường.",
+    2,
+    7,
+  ),
+  card(
+    "fc-7",
+    "course-dsa",
+    "lesson-c2-graph",
+    "Biểu diễn đồ thị",
+    "So sánh bộ nhớ ma trận kề và danh sách kề",
+    "Ma trận kề O(V²), danh sách kề O(V + E), hợp đồ thị thưa.",
+    0,
+    3,
+  ),
+  card(
+    "fc-8",
+    "course-dsa",
+    "lesson-c2-graph",
+    "BFS",
+    "BFS dùng cấu trúc dữ liệu gì và tìm được gì?",
+    "Hàng đợi; tìm đường đi ngắn nhất về số cạnh trên đồ thị không trọng số.",
+    -1,
+    1,
+    2.4,
+    3,
+    1,
+  ),
+  card(
+    "fc-9",
+    "course-dsa",
+    "lesson-c2-graph",
+    "DFS",
+    "DFS cài đặt bằng những cách nào?",
+    "Ngăn xếp tường minh hoặc đệ quy; ứng dụng tìm thành phần liên thông, topo, chu trình.",
+    0,
+    2,
+  ),
+  card(
+    "fc-10",
+    "course-dsa",
+    "lesson-c2-graph",
+    "Sắp xếp topo",
+    "Sắp xếp topo áp dụng cho loại đồ thị nào?",
+    "Đồ thị có hướng không có chu trình (DAG); kết quả không duy nhất.",
+    3,
+    6,
+  ),
+  card(
+    "fc-11",
+    "course-marx",
+    "lesson-c3-ch1",
+    "Vật chất",
+    "Trình bày định nghĩa vật chất của Lênin",
+    "Vật chất là phạm trù triết học chỉ thực tại khách quan được đem lại cho con người trong cảm giác, được cảm giác chép lại, chụp lại, phản ánh, và tồn tại không lệ thuộc vào cảm giác.",
+    0,
+    2,
+  ),
+  card(
+    "fc-12",
+    "course-marx",
+    "lesson-c3-ch1",
+    "Ý thức",
+    "Nguồn gốc của ý thức gồm những gì?",
+    "Nguồn gốc tự nhiên: bộ óc người. Nguồn gốc xã hội: hoạt động thực tiễn.",
+    -2,
+    1,
+    2.1,
+    2,
+    2,
+  ),
+  card(
+    "fc-13",
+    "course-prob",
+    undefined,
+    "Biến ngẫu nhiên",
+    "Phân phối Bernoulli dùng cho loại biến nào?",
+    "Biến nhị nhận giá trị 1 với xác suất p, giá trị 0 với xác suất 1-p.",
+    4,
+    4,
+  ),
+  card(
+    "fc-14",
+    "course-calc2",
+    "lesson-c1-ch1",
+    "Chuỗi điều hòa",
+    "Chuỗi điều hòa Σ1/n hội tụ hay phân kỳ?",
+    "Phân kỳ, dù lim aₙ = 0. Đây là ví dụ phản ví dụ kinh điển.",
+    1,
+    4,
+  ),
+];
+
+// ---------- Quizzes ----------
+
+const quizzes: Quiz[] = [
+  {
+    id: "quiz-c1-ch1",
+    courseId: "course-calc2",
+    lessonId: "lesson-c1-ch1",
+    title: "Kiểm tra: Chuỗi số",
+    source: "ai",
+    questions: [
+      {
+        id: "q1",
+        type: "mcq",
+        prompt: "Cho 0 ≤ aₙ ≤ bₙ với mọi n và chuỗi Σbₙ hội tụ. Kết luận đúng là gì?",
+        options: [
+          "Chuỗi Σaₙ hội tụ",
+          "Chuỗi Σaₙ phân kỳ",
+          "Không thể kết luận gì về Σaₙ",
+          "Σaₙ hội tụ tuyệt đối",
+        ],
+        answerIndex: 0,
+        explanation:
+          "Theo tiêu chuẩn so sánh, khi 0 ≤ aₙ ≤ bₙ và Σbₙ hội tụ thì Σaₙ cũng hội tụ.",
+        topic: "Chuỗi số dương",
+      },
+      {
+        id: "q2",
+        type: "true_false",
+        prompt: "Chuỗi điều hòa Σ1/n phân kỳ.",
+        answer: true,
+        explanation:
+          "Đúng. p = 1 nên theo chuỗi p, chuỗi phân kỳ dù lim 1/n = 0.",
+        topic: "Chuỗi điều hòa",
+      },
+      {
+        id: "q3",
+        type: "mcq",
+        prompt: "Chuỗi p Σ1/nᵖ hội tụ khi nào?",
+        options: ["p > 1", "p ≥ 1", "p < 1", "Mọi p > 0"],
+        answerIndex: 0,
+        explanation: "Chuỗi p hội tụ khi p > 1 và phân kỳ khi p ≤ 1.",
+        topic: "Chuỗi số dương",
+      },
+      {
+        id: "q4",
+        type: "fill",
+        prompt: "Chuỗi hình học Σqⁿ hội tụ khi |q| nhỏ hơn bao nhiêu? (điền số)",
+        acceptedAnswers: ["1", "một", "1.0", "1,0"],
+        explanation: "Chuỗi hình học hội tụ khi |q| < 1, tổng là a/(1-q).",
+        topic: "Chuỗi hình học",
+      },
+      {
+        id: "q5",
+        type: "true_false",
+        prompt: "Nếu lim aₙ = 0 thì chuỗi Σaₙ hội tụ.",
+        answer: false,
+        explanation:
+          "Sai. lim aₙ = 0 chỉ là điều kiện cần. Ví dụ phản ví dụ: chuỗi điều hòa Σ1/n phân kỳ.",
+        topic: "Điều kiện cần",
+      },
+    ],
+  },
+  {
+    id: "quiz-c2-graph",
+    courseId: "course-dsa",
+    lessonId: "lesson-c2-graph",
+    title: "Kiểm tra: Đồ thị và duyệt",
+    source: "ai",
+    questions: [
+      {
+        id: "q1",
+        type: "mcq",
+        prompt: "BFS dùng cấu trúc dữ liệu nào làm nền tảng?",
+        options: ["Hàng đợi (queue)", "Ngăn xếp (stack)", "Cây nhị phân", "Bảng băm"],
+        answerIndex: 0,
+        explanation: "BFS duyệt theo lớp nên dùng hàng đợi FIFO.",
+        topic: "BFS",
+      },
+      {
+        id: "q2",
+        type: "true_false",
+        prompt: "DFS có thể cài đặt bằng đệ quy.",
+        answer: true,
+        explanation: "Đúng, đệ quy chính là dùng ngăn xếp của hệ thống.",
+        topic: "DFS",
+      },
+      {
+        id: "q3",
+        type: "fill",
+        prompt:
+          "Duyệt BFS trên đồ thị biểu diễn bằng danh sách kề có độ phức tạp O(V + ?). (điền một chữ cái hoa)",
+        acceptedAnswers: ["e", "E"],
+        explanation: "Mỗi đỉnh và mỗi cạnh chỉ được xét một lần: O(V + E).",
+        topic: "Độ phức tạp",
+      },
+      {
+        id: "q4",
+        type: "mcq",
+        prompt: "Sắp xếp topo chỉ áp dụng được cho loại đồ thị nào?",
+        options: [
+          "Đồ thị có hướng không chu trình (DAG)",
+          "Đồ thị vô hướng liên thông",
+          "Đồ thị có trọng số âm",
+          "Mọi đồ thị có hướng",
+        ],
+        answerIndex: 0,
+        explanation: "Sắp xếp topo tồn tại khi và chỉ khi đồ thị có hướng không có chu trình.",
+        topic: "Sắp xếp topo",
+      },
+    ],
+  },
+];
+
+// ---------- Tasks ----------
+
+const tasks: Task[] = [
+  {
+    id: "task-1",
+    courseId: "course-calc2",
+    title: "Làm bài tập tuần 5: chuỗi số dương",
+    deadline: isoDate(2),
+    priority: 4,
+    difficulty: 3,
+    estimatedMinutes: 90,
+    status: "todo",
+  },
+  {
+    id: "task-2",
+    courseId: "course-dsa",
+    title: "Báo cáo bài tập lớn: cài đặt Dijkstra",
+    deadline: isoDate(4),
+    priority: 5,
+    difficulty: 4,
+    estimatedMinutes: 180,
+    status: "in_progress",
+  },
+  {
+    id: "task-3",
+    courseId: "course-marx",
+    title: "Đọc trước chương Vật chất và ý thức",
+    deadline: isoDate(1),
+    priority: 2,
+    difficulty: 1,
+    estimatedMinutes: 30,
+    status: "todo",
+  },
+  {
+    id: "task-4",
+    courseId: "course-calc2",
+    title: "Làm đề thi thử Giải tích 2 năm 2024",
+    deadline: isoDate(5),
+    priority: 3,
+    difficulty: 3,
+    estimatedMinutes: 120,
+    status: "todo",
+  },
+  {
+    id: "task-5",
+    courseId: "course-dsa",
+    title: "Nộp phiếu bài tập tuần 4: đệ quy",
+    deadline: isoDate(-1),
+    priority: 4,
+    difficulty: 2,
+    estimatedMinutes: 45,
+    status: "todo",
+  },
+  {
+    id: "task-6",
+    courseId: "course-dsa",
+    title: "Xem lại bài giảng ma trận thưa",
+    deadline: isoDate(-2),
+    priority: 2,
+    difficulty: 2,
+    estimatedMinutes: 60,
+    status: "done",
+  },
+];
+
+// ---------- Study plan (this week) ----------
+
+const studyPlan: StudyPlanEntry[] = [
+  {
+    id: "plan-1",
+    date: isoDate(-2),
+    activity: "lesson",
+    title: "Học bài: Chuỗi số hội tụ và phân kỳ",
+    courseId: "course-calc2",
+    plannedMinutes: 35,
+    status: "done",
+  },
+  {
+    id: "plan-8",
+    date: isoDate(-2),
+    activity: "review",
+    title: "Ôn 10 thẻ: Biểu diễn đồ thị",
+    courseId: "course-dsa",
+    plannedMinutes: 45,
+    status: "done",
+  },
+  {
+    id: "plan-2",
+    date: isoDate(-2),
+    activity: "quiz",
+    title: "Kiểm tra 10 câu: biểu diễn đồ thị",
+    courseId: "course-dsa",
+    plannedMinutes: 20,
+    status: "missed",
+  },
+  {
+    id: "plan-3",
+    date: isoDate(-1),
+    activity: "flashcards",
+    title: "Ôn thẻ flashcard môn Triết",
+    courseId: "course-marx",
+    plannedMinutes: 15,
+    status: "done",
+  },
+  {
+    id: "plan-9",
+    date: isoDate(-1),
+    activity: "lesson",
+    title: "Đọc lại tóm tắt: hàm nhiều biến",
+    courseId: "course-calc2",
+    plannedMinutes: 20,
+    status: "done",
+  },
+  {
+    id: "plan-4",
+    date: isoDate(0),
+    activity: "flashcards",
+    title: "Ôn 8 thẻ đến hạn: Giải tích 2",
+    courseId: "course-calc2",
+    plannedMinutes: 15,
+    status: "planned",
+  },
+  {
+    id: "plan-5",
+    date: isoDate(0),
+    activity: "lesson",
+    title: "Học bài: Vật chất và ý thức",
+    courseId: "course-marx",
+    plannedMinutes: 25,
+    status: "planned",
+  },
+  {
+    id: "plan-6",
+    date: isoDate(1),
+    activity: "quiz",
+    title: "Kiểm tra: Chuỗi số (lần 2)",
+    courseId: "course-calc2",
+    plannedMinutes: 20,
+    status: "planned",
+  },
+  {
+    id: "plan-7",
+    date: isoDate(3),
+    activity: "review",
+    title: "Ôn lộ trình hở: độ phức tạp amortized",
+    courseId: "course-dsa",
+    plannedMinutes: 30,
+    status: "planned",
+  },
+];
+
+// ---------- Study sessions (recent) ----------
+
+const studySessions: StudySession[] = [
+  { id: "ses-1", courseId: "course-calc2", kind: "lesson", startedAt: isoDate(-6), minutes: 45 },
+  { id: "ses-2", courseId: "course-dsa", kind: "flashcards", startedAt: isoDate(-5), minutes: 15 },
+  { id: "ses-3", courseId: "course-calc2", kind: "quiz", startedAt: isoDate(-4), minutes: 25 },
+  { id: "ses-4", courseId: "course-marx", kind: "lesson", startedAt: isoDate(-3), minutes: 30 },
+  { id: "ses-5", courseId: "course-calc2", kind: "review", startedAt: isoDate(-2), minutes: 40 },
+  { id: "ses-6", courseId: "course-dsa", kind: "minigame", startedAt: isoDate(-1), minutes: 18 },
+  { id: "ses-7", courseId: "course-calc2", kind: "flashcards", startedAt: isoDate(0), minutes: 12 },
+];
+
+// ---------- Knowledge gaps ----------
+
+const knowledgeGaps: KnowledgeGap[] = [
+  {
+    id: "gap-1",
+    courseId: "course-calc2",
+    topic: "Chuỗi số dương: các tiêu chuẩn",
+    accuracyPct: 42,
+    severity: "high",
+    status: "open",
+    lastSeenAt: isoDate(-1),
+  },
+  {
+    id: "gap-2",
+    courseId: "course-dsa",
+    topic: "Độ phức tạp amortized",
+    accuracyPct: 58,
+    severity: "medium",
+    status: "open",
+    lastSeenAt: isoDate(-4),
+  },
+  {
+    id: "gap-3",
+    courseId: "course-marx",
+    topic: "Phép biện chứng: các cặp phạm trù",
+    accuracyPct: 61,
+    severity: "low",
+    status: "open",
+    lastSeenAt: isoDate(-6),
+  },
+];
+
+// ---------- Weekly chart (fixed, non-round hours) ----------
+
+const WEEK_HOURS = [1.2, 2.4, 0, 3.1, 0.8, 2.6, 1.4];
+
+const weeklyHours: DayHours[] = WEEK_HOURS.map((hours, i) => {
+  const daysAgo = WEEK_HOURS.length - 1 - i;
+  return { date: isoDate(-daysAgo), label: todayLabel(daysAgo), hours };
+});
+
+// ---------- Profile ----------
+
+const profile = {
+  displayName: "Minh Anh",
+  xp: 2340,
+  xpThisWeek: 180,
+  streakCurrent: 6,
+  streakLongest: 21,
+  lastActiveDate: isoDate(0),
+};
+
+// ---------- Provider ----------
+
+function daysLeft(iso: string): number {
+  const due = new Date(iso);
+  const now = new Date();
+  due.setHours(0, 0, 0, 0);
+  now.setHours(0, 0, 0, 0);
+  return Math.round((due.getTime() - now.getTime()) / 86_400_000);
+}
+
+function courseName(courseId: string): string {
+  return courses.find((c) => c.id === courseId)?.name ?? courseId;
+}
+
+let userCourseCount = 0;
+let userMaterialCount = 0;
+
+const ACCURACY_BY_COURSE: Record<string, number | null> = {
+  "course-calc2": 42,
+  "course-dsa": 68,
+  "course-marx": 74,
+  "course-prob": null,
+};
+
+export const mockDataProvider: DataProvider = {
+  async getProfile() {
+    return profile;
+  },
+
+  async createCourse(input) {
+    const course: Course = {
+      id: `course-user-${++userCourseCount}`,
+      name: input.name,
+      color: input.color,
+      goal: input.goal,
+      examDate: input.examDate,
+      description: "Môn học do bạn tạo.",
+    };
+    courses.unshift(course);
+    return course;
+  },
+
+  async createMaterial(input) {
+    // short fake processing delay so the pending state is visible
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const material: Material = {
+      id: `mat-user-${++userMaterialCount}`,
+      courseId: input.courseId,
+      name: input.name,
+      type: input.type,
+      status: "analyzed",
+      ...(input.type === "pdf" || input.type === "docx"
+        ? { pages: Math.max(1, Math.round((input.sizeBytes ?? 145_000) / 47_300)) }
+        : {
+            wordCount:
+              input.wordCount ?? Math.max(1, Math.round((input.sizeBytes ?? 6_200) / 6.4)),
+          }),
+      uploadedAt: new Date().toISOString(),
+    };
+    materials.unshift(material);
+    return material;
+  },
+
+  async getDashboard(): Promise<DashboardData> {
+    const dueCount = flashcards.filter((f) => new Date(f.srs.dueAt) <= new Date()).length;
+
+    const deadlines = [
+      ...tasks
+        .filter((t) => t.status !== "done" && daysLeft(t.deadline) >= 0)
+        .map((t) => ({
+          id: t.id,
+          kind: "task" as const,
+          title: t.title,
+          courseId: t.courseId!,
+          courseName: courseName(t.courseId!),
+          dueAt: t.deadline,
+          daysLeft: daysLeft(t.deadline),
+        })),
+      ...courses
+        .filter((c) => c.code)
+        .map((c) => ({
+        id: `exam-${c.id}`,
+        kind: "exam" as const,
+        title: `Thi cuối kỳ ${c.code}`,
+        courseId: c.id,
+        courseName: c.name,
+        dueAt: c.examDate,
+        daysLeft: daysLeft(c.examDate),
+      })),
+    ]
+      .sort((a, b) => a.daysLeft - b.daysLeft)
+      .slice(0, 4);
+
+    const thisWeek = studyPlan.filter((p) => {
+      const diff = -daysLeft(p.date);
+      return diff >= 0 && diff <= 6;
+    });
+    const doneMinutes = thisWeek
+      .filter((p) => p.status === "done")
+      .reduce((s, p) => s + p.plannedMinutes, 0);
+    const plannedMinutes = thisWeek.reduce((s, p) => s + p.plannedMinutes, 0);
+    const completionPct =
+      plannedMinutes > 0 ? Math.round((doneMinutes / plannedMinutes) * 100) : 0;
+    const doneHours = Math.round((doneMinutes / 60) * 10) / 10;
+    const plannedHours = Math.round((plannedMinutes / 60) * 10) / 10;
+    const exam = [...courses]
+      .filter((c) => c.code)
+      .sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
+
+    return {
+      todayFocus: {
+        primary: {
+          kind: "flashcards",
+          title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
+          detail: "Phần lớn là thẻ Giải tích 2, ôn ngay để giữ chuỗi ngày học.",
+          href: "/review/flashcards",
+          meta: "Khoảng 15 phút",
+        },
+        alternatives: [
+          {
+            kind: "quiz",
+            title: "Làm lại kiểm tra: Chuỗi số",
+            detail: "Lần trước đạt 42%, trọng tâm là các tiêu chuẩn hội tụ.",
+            href: "/quiz/quiz-c1-ch1",
+            meta: "5 câu, khoảng 10 phút",
+          },
+          {
+            kind: "lesson",
+            title: "Bài tập tuần 5: chuỗi số dương",
+            detail: "Hạn trong 2 ngày, ưu tiên cao.",
+            href: "/tasks",
+            meta: "Khoảng 90 phút",
+          },
+        ],
+        stats: [
+          { label: "Độ chính xác quiz gần nhất", value: "42%", warn: true },
+          { label: "Thẻ đến hạn", value: `${dueCount} thẻ` },
+          {
+            label: `Kỳ thi ${exam.code}`,
+            value: `còn ${daysLeft(exam.examDate)} ngày`,
+            warn: true,
+          },
+        ],
+      },
+      deadlines,
+      weeklyHours,
+      courseProgress: [
+        { courseId: "course-calc2", name: courses[0].name, color: "primary", percent: 72 },
+        { courseId: "course-dsa", name: courses[1].name, color: "amber", percent: 48 },
+        { courseId: "course-marx", name: courses[2].name, color: "green", percent: 31 },
+        { courseId: "course-prob", name: courses[3].name, color: "primary", percent: 55 },
+      ],
+      completion: { pct: completionPct, doneHours, plannedHours },
+      streak: { current: profile.streakCurrent, longest: profile.streakLongest },
+      xp: { total: profile.xp, thisWeek: profile.xpThisWeek },
+    };
+  },
+
+  async getCourses() {
+    return courses;
+  },
+
+  async getCourse(id: string) {
+    const course = courses.find((c) => c.id === id);
+    if (!course) throw new Error(`Course not found: ${id}`);
+    return {
+      course,
+      materials: materials.filter((m) => m.courseId === id),
+      lessons: lessons.filter((l) => l.courseId === id),
+      accuracyPct: ACCURACY_BY_COURSE[id] ?? null,
+      dueCards: flashcards.filter(
+        (f) => f.courseId === id && new Date(f.srs.dueAt) <= new Date(),
+      ).length,
+    };
+  },
+
+  async getMaterials(courseId?: string) {
+    return courseId ? materials.filter((m) => m.courseId === courseId) : materials;
+  },
+
+  async getLesson(id: string) {
+    const lesson = lessons.find((l) => l.id === id);
+    if (!lesson) throw new Error(`Lesson not found: ${id}`);
+    return lesson;
+  },
+
+  async getDueFlashcards(courseId?: string) {
+    const now = new Date();
+    return flashcards.filter(
+      (f) =>
+        new Date(f.srs.dueAt) <= now && (courseId ? f.courseId === courseId : true),
+    );
+  },
+
+  async rateFlashcard(cardId: string, rating: SrsRating) {
+    const card = flashcards.find((f) => f.id === cardId);
+    if (!card) return;
+    const srs = card.srs;
+    if (rating === "again") {
+      srs.lapses += 1;
+      srs.ease = Math.max(1.3, srs.ease - 0.2);
+      srs.intervalDays = 1;
+      srs.dueAt = isoDate(0); // stays due today, like a relearning card
+    } else if (rating === "hard") {
+      srs.ease = Math.max(1.3, srs.ease - 0.15);
+      srs.intervalDays = Math.max(1, Math.round(srs.intervalDays * 1.2));
+      srs.dueAt = isoDate(srs.intervalDays);
+    } else if (rating === "good") {
+      srs.intervalDays = Math.max(1, Math.round(srs.intervalDays * srs.ease));
+      srs.dueAt = isoDate(srs.intervalDays);
+    } else {
+      srs.ease += 0.15;
+      srs.intervalDays = Math.max(1, Math.round(srs.intervalDays * srs.ease * 1.3));
+      srs.dueAt = isoDate(srs.intervalDays);
+    }
+    srs.reps += 1;
+  },
+
+  async getQuiz(id: string) {
+    const quiz = quizzes.find((q) => q.id === id);
+    if (!quiz) throw new Error(`Quiz not found: ${id}`);
+    return quiz;
+  },
+
+  async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
+    const dueCount = flashcards.filter((f) => new Date(f.srs.dueAt) <= new Date()).length;
+    return [
+      {
+        id: "sug-cards",
+        kind: "due_cards",
+        title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
+        reason: "SM-2 đến hạn hôm nay, trễ nhất là 1 ngày.",
+        href: "/review/flashcards",
+        meta: "Khoảng 15 phút",
+      },
+      {
+        id: "sug-gap-1",
+        kind: "gap",
+        title: "Vá lộ trình hở: tiêu chuẩn chuỗi dương",
+        reason: "Độ chính xác 42% ở bài kiểm tra gần nhất, mức nghiêm trọng cao.",
+        href: "/lessons/lesson-c1-ch1",
+        meta: "Giải tích 2",
+      },
+      {
+        id: "sug-quiz",
+        kind: "retake_quiz",
+        title: "Làm lại kiểm tra: Đồ thị và duyệt",
+        reason: "Đã 4 ngày kể từ lần làm gần nhất, nhắc lại BFS và DFS.",
+        href: "/quiz/quiz-c2-graph",
+        meta: "4 câu, khoảng 8 phút",
+      },
+      {
+        id: "sug-task",
+        kind: "task",
+        title: "Bài tập tuần 5 hạn trong 2 ngày",
+        reason: "Ưu tiên 4/5, bạn chưa bắt đầu.",
+        href: "/tasks",
+        meta: "Khoảng 90 phút",
+      },
+    ];
+  },
+
+  async getTasks() {
+    return tasks;
+  },
+
+  async setTaskStatus(taskId: string, status: Task["status"]) {
+    const task = tasks.find((t) => t.id === taskId);
+    if (task) task.status = status;
+  },
+
+  async getStudyPlan() {
+    return studyPlan;
+  },
+
+  async setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]) {
+    const entry = studyPlan.find((p) => p.id === entryId);
+    if (entry) entry.status = status;
+  },
+
+  async getProgress(): Promise<ProgressData> {
+    return {
+      totals: {
+        hoursThisWeek: Number(WEEK_HOURS.reduce((s, h) => s + h, 0).toFixed(1)),
+        sessionsThisWeek: studySessions.length,
+        accuracyPct: 47,
+        cardsReviewed: 86,
+        quizzesTaken: 12,
+      },
+      weeklyHours,
+      accuracyTrend: [
+        { label: "Tuần 1", pct: 38 },
+        { label: "Tuần 2", pct: 41 },
+        { label: "Tuần 3", pct: 44 },
+        { label: "Tuần 4", pct: 42 },
+        { label: "Tuần 5", pct: 47 },
+      ],
+      courseMastery: [
+        { courseId: "course-calc2", name: courses[0].name, color: "primary", percent: 72 },
+        { courseId: "course-dsa", name: courses[1].name, color: "amber", percent: 48 },
+        { courseId: "course-marx", name: courses[2].name, color: "green", percent: 31 },
+        { courseId: "course-prob", name: courses[3].name, color: "primary", percent: 55 },
+      ],
+      gaps: knowledgeGaps,
+      recentSessions: studySessions,
+    };
+  },
+};

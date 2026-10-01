@@ -1,0 +1,68 @@
+import type {
+  Course,
+  CourseDetail,
+  DashboardData,
+  Flashcard,
+  Lesson,
+  Material,
+  Profile,
+  ProgressData,
+  Quiz,
+  ReviewSuggestion,
+  SrsRating,
+  StudyPlanEntry,
+  Task,
+} from "./types";
+import { mockDataProvider } from "./mock/data";
+
+export interface CourseInput {
+  name: string;
+  goal: string;
+  color: Course["color"];
+  examDate: string;
+}
+
+export interface MaterialInput {
+  courseId: string;
+  name: string;
+  type: Material["type"];
+  /** uploaded file size in bytes; the mock backend derives pages/word count from it */
+  sizeBytes?: number;
+  /** set directly for paste materials */
+  wordCount?: number;
+}
+
+// The single data seam of the app: every screen reads through this interface.
+// The mock implementation can be swapped for Supabase without touching components.
+export interface DataProvider {
+  /** display name, XP, streak for the shell (topbar user chip) */
+  getProfile(): Promise<Profile>;
+  getDashboard(): Promise<DashboardData>;
+  /** mock mutation: creates a course in memory (lost on server restart) */
+  createCourse(input: CourseInput): Promise<Course>;
+  /** mock mutation: registers a material without any real upload (file bytes never leave the client) */
+  createMaterial(input: MaterialInput): Promise<Material>;
+  getCourses(): Promise<Course[]>;
+  getCourse(id: string): Promise<CourseDetail>;
+  /** omit courseId to get all materials (Materials screen) */
+  getMaterials(courseId?: string): Promise<Material[]>;
+  getLesson(id: string): Promise<Lesson>;
+  getDueFlashcards(courseId?: string): Promise<Flashcard[]>;
+  /** mock mutation: advances the in-memory SRS state of one card (lost on server restart) */
+  rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;
+  getQuiz(id: string): Promise<Quiz>;
+  getReviewSuggestions(): Promise<ReviewSuggestion[]>;
+  getTasks(): Promise<Task[]>;
+  /** mock mutation: flips a task status in memory (lost on server restart) */
+  setTaskStatus(taskId: string, status: Task["status"]): Promise<void>;
+  getStudyPlan(): Promise<StudyPlanEntry[]>;
+  /** mock mutation: flips a plan entry status in memory (lost on server restart) */
+  setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void>;
+  getProgress(): Promise<ProgressData>;
+}
+
+// Factory that switches between the mock and Supabase providers on env
+// instead of callers importing the mock directly.
+export function getDataProvider(): DataProvider {
+  return mockDataProvider;
+}

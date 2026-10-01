@@ -1,0 +1,279 @@
+// Data contract for the whole app.
+// Reads go through the mock adapter (src/lib/mock); production swaps in
+// a Supabase implementation without changing these types or any component.
+// All dates are ISO strings so they survive server -> client serialization.
+
+export type CourseColor = "primary" | "amber" | "green";
+
+export interface Course {
+  id: string;
+  name: string;
+  /** course code, e.g. "MI2021"; user-created mock courses may omit it */
+  code?: string;
+  color: CourseColor;
+  goal: string;
+  examDate: string;
+  description: string;
+}
+
+export type MaterialType = "pdf" | "docx" | "txt" | "paste";
+export type MaterialStatus = "pending" | "processing" | "analyzed" | "error";
+
+export interface Material {
+  id: string;
+  courseId: string;
+  name: string;
+  type: MaterialType;
+  status: MaterialStatus;
+  /** pdf/docx only */
+  pages?: number;
+  /** txt/paste only */
+  wordCount?: number;
+  uploadedAt: string;
+  /** present when status === "error" */
+  errorMessage?: string;
+}
+
+// Every AI-generated content type carries a source and stays user-editable.
+export type ContentSource = "ai" | "manual" | "ai_edited";
+
+export interface LessonSection {
+  heading: string;
+  paragraphs: string[];
+  keyPoints: string[];
+}
+
+export interface Lesson {
+  id: string;
+  courseId: string;
+  materialId: string;
+  title: string;
+  summary: string;
+  estimatedMinutes: number;
+  sections: LessonSection[];
+  flashcardCount: number;
+  quizId?: string;
+  source: ContentSource;
+  createdAt: string;
+}
+
+export interface SrsState {
+  ease: number;
+  intervalDays: number;
+  dueAt: string;
+  reps: number;
+  lapses: number;
+}
+
+/** SM-2 style review rating given from the flashcard screen. */
+export type SrsRating = "again" | "hard" | "good" | "easy";
+
+export interface Flashcard {
+  id: string;
+  courseId: string;
+  lessonId?: string;
+  front: string;
+  back: string;
+  topic: string;
+  source: ContentSource;
+  srs: SrsState;
+}
+
+export type QuestionType = "mcq" | "true_false" | "fill";
+
+interface QuestionBase {
+  id: string;
+  type: QuestionType;
+  prompt: string;
+  explanation: string;
+  topic: string;
+}
+
+export interface McqQuestion extends QuestionBase {
+  type: "mcq";
+  options: string[];
+  answerIndex: number;
+}
+
+export interface TrueFalseQuestion extends QuestionBase {
+  type: "true_false";
+  answer: boolean;
+}
+
+export interface FillQuestion extends QuestionBase {
+  type: "fill";
+  acceptedAnswers: string[];
+}
+
+export type QuizQuestion = McqQuestion | TrueFalseQuestion | FillQuestion;
+
+export interface Quiz {
+  id: string;
+  courseId: string;
+  lessonId?: string;
+  title: string;
+  questions: QuizQuestion[];
+  source: ContentSource;
+}
+
+// Append-only outcome data: no UI/API edits it directly.
+export interface QuizAttempt {
+  id: string;
+  quizId: string;
+  courseId: string;
+  scorePct: number;
+  correctCount: number;
+  totalCount: number;
+  perQuestion: { questionId: string; given: string; correct: boolean }[];
+  completedAt: string;
+}
+
+export type TaskStatus = "todo" | "in_progress" | "done";
+
+export interface Task {
+  id: string;
+  courseId?: string;
+  title: string;
+  deadline: string;
+  /** 1-5, 5 = most urgent */
+  priority: number;
+  /** 1-5, 5 = hardest */
+  difficulty: number;
+  estimatedMinutes: number;
+  status: TaskStatus;
+}
+
+export type PlanActivity = "lesson" | "flashcards" | "quiz" | "review";
+export type PlanEntryStatus = "planned" | "done" | "missed";
+
+export interface StudyPlanEntry {
+  id: string;
+  date: string;
+  activity: PlanActivity;
+  title: string;
+  courseId?: string;
+  plannedMinutes: number;
+  status: PlanEntryStatus;
+}
+
+export type SessionKind = "lesson" | "flashcards" | "quiz" | "review" | "minigame";
+
+export interface StudySession {
+  id: string;
+  courseId?: string;
+  kind: SessionKind;
+  startedAt: string;
+  minutes: number;
+}
+
+export type GapSeverity = "high" | "medium" | "low";
+export type GapStatus = "open" | "mastered";
+
+export interface KnowledgeGap {
+  id: string;
+  courseId: string;
+  topic: string;
+  accuracyPct: number;
+  severity: GapSeverity;
+  status: GapStatus;
+  lastSeenAt: string;
+}
+
+export interface Profile {
+  displayName: string;
+  xp: number;
+  xpThisWeek: number;
+  streakCurrent: number;
+  streakLongest: number;
+  lastActiveDate: string;
+}
+
+// ---------- Screen composites ----------
+
+export interface FocusAction {
+  kind: PlanActivity;
+  title: string;
+  detail: string;
+  href: string;
+  /** short context line, e.g. "12 thẻ đến hạn" */
+  meta: string;
+}
+
+export interface DeadlineItem {
+  id: string;
+  kind: "exam" | "task";
+  title: string;
+  courseId: string;
+  courseName: string;
+  dueAt: string;
+  daysLeft: number;
+}
+
+export interface DayHours {
+  date: string;
+  /** weekday label, "T2"..."CN" */
+  label: string;
+  hours: number;
+}
+
+export interface CourseProgress {
+  courseId: string;
+  name: string;
+  color: CourseColor;
+  percent: number;
+}
+
+export interface FocusStat {
+  label: string;
+  value: string;
+  /** true renders the value in the urgency red */
+  warn?: boolean;
+}
+
+export interface DashboardData {
+  todayFocus: {
+    primary: FocusAction;
+    alternatives: FocusAction[];
+    stats: FocusStat[];
+  };
+  deadlines: DeadlineItem[];
+  weeklyHours: DayHours[];
+  courseProgress: CourseProgress[];
+  /** weekly plan completion for the progress ring */
+  completion: { pct: number; doneHours: number; plannedHours: number };
+  streak: { current: number; longest: number };
+  xp: { total: number; thisWeek: number };
+}
+
+export interface CourseDetail {
+  course: Course;
+  materials: Material[];
+  lessons: Lesson[];
+  /** null = no quiz data yet for this course */
+  accuracyPct: number | null;
+  dueCards: number;
+}
+
+export interface ReviewSuggestion {
+  id: string;
+  kind: "due_cards" | "gap" | "retake_quiz" | "task";
+  title: string;
+  reason: string;
+  href: string;
+  meta: string;
+}
+
+export interface ProgressData {
+  totals: {
+    hoursThisWeek: number;
+    sessionsThisWeek: number;
+    accuracyPct: number;
+    cardsReviewed: number;
+    quizzesTaken: number;
+  };
+  weeklyHours: DayHours[];
+  accuracyTrend: { label: string; pct: number }[];
+  courseMastery: CourseProgress[];
+  gaps: KnowledgeGap[];
+  recentSessions: StudySession[];
+}
