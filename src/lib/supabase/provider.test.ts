@@ -742,9 +742,11 @@ describe("createSupabaseDataProvider — reads", () => {
     const provider = createSupabaseDataProvider();
     const board = await provider.getDashboard();
 
-    expect(board.todayFocus.primary.kind).toBe("flashcards");
-    expect(board.todayFocus.primary.title).toBe("Ôn 2 thẻ flashcard đến hạn");
-    expect(board.todayFocus.primary.href).toBe("/review/flashcards");
+    const primary = board.todayFocus.primary;
+    expect(primary).not.toBeNull();
+    expect(primary!.kind).toBe("flashcards");
+    expect(primary!.title).toBe("Ôn 2 thẻ flashcard đến hạn");
+    expect(primary!.href).toBe("/review/flashcards");
 
     const [altTask, altPlan] = board.todayFocus.alternatives;
     expect(altTask.title).toBe("Nộp bài tập");
@@ -772,10 +774,59 @@ describe("createSupabaseDataProvider — reads", () => {
     expect(board.xp).toEqual({ total: 120, thisWeek: 50 });
   });
 
-  // Known defect: the week window compares dayIso() timestamps (whose date
-  // part is off by one day in UTC+ zones) against "YYYY-MM-DD" keys, so the
-  // week-start day (UTC+) or today (UTC≤0) always drops out. This test pins
-  // the *intended* behavior; flip it to `it` after fixing provider.ts.
+  it("getDashboard leaves primary null with honest zeros for a fresh user", async () => {
+    setTables({
+      profiles: [{ ...profileRow, xp: 0, streak_current: 0, streak_longest: 0 }],
+    });
+    const provider = createSupabaseDataProvider();
+    const board = await provider.getDashboard();
+
+    expect(board.todayFocus.primary).toBeNull();
+    expect(board.todayFocus.alternatives).toEqual([]);
+    expect(board.todayFocus.stats.map((s) => s.value)).toEqual(["—", "0 thẻ"]);
+    expect(board.deadlines).toEqual([]);
+    expect(board.weeklyHours.every((d) => d.hours === 0)).toBe(true);
+    expect(board.completion).toEqual({ pct: 0, doneHours: 0, plannedHours: 0 });
+    expect(board.streak).toEqual({ current: 0, longest: 0 });
+    expect(board.xp).toEqual({ total: 0, thisWeek: 0 });
+  });
+
+  it("getDashboard does not promote a task or plan entry to primary (no prioritization yet)", async () => {
+    setTables({
+      profiles: [profileRow],
+      tasks: [
+        {
+          id: "t1",
+          user_id: "u1",
+          course_id: "c1",
+          title: "Nộp bài tập",
+          deadline: "2025-01-10",
+          priority: 2,
+          difficulty: 3,
+          estimated_minutes: 45,
+          status: "pending",
+        },
+      ],
+      study_plan_entries: [
+        {
+          id: "p1",
+          user_id: "u1",
+          course_id: "c1",
+          activity: "lesson",
+          title: "Học bài",
+          date: "2025-01-08",
+          planned_minutes: 60,
+          status: "pending",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const board = await provider.getDashboard();
+
+    expect(board.todayFocus.primary).toBeNull();
+    expect(board.todayFocus.alternatives).toHaveLength(2);
+  });
+
   it("getDashboard counts plan entries on the week-start day and today", async () => {
     const planRow = (date: string): Row => ({
       id: `p-${date}`,
@@ -797,8 +848,6 @@ describe("createSupabaseDataProvider — reads", () => {
     expect(board.completion.doneHours).toBe(2);
   });
 
-  // Known defect: accuracyTrend labels use dayIso(x).slice(5) on a full ISO
-  // timestamp, rendering e.g. "01-07T17:00:00.000Z" on the chart axis.
   it("getProgress renders short MM-DD accuracy trend labels", async () => {
     setTables({
       profiles: [profileRow],

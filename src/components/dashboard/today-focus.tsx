@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
-import { ArrowRight, Play } from "@phosphor-icons/react/dist/ssr";
+import { ArrowRight, Play, Target } from "@phosphor-icons/react/dist/ssr";
 
+import { EmptyState } from "@/components/ui/state-blocks";
 import type { DashboardData } from "@/lib/types";
 
 export default async function TodayFocus({
@@ -21,10 +22,21 @@ export default async function TodayFocus({
         <div className="text-primary text-[11px] font-extrabold uppercase tracking-[1px]">
           {t("focusKicker")}
         </div>
-        <h2 className="font-display text-ink mt-1.5 text-[22px] leading-snug font-bold">
-          {focus.primary.title}
-        </h2>
-        <p className="text-ink-2 mt-1 text-[13.5px] font-semibold">{focus.primary.detail}</p>
+        {focus.primary ? (
+          <>
+            <h2 className="font-display text-ink mt-1.5 text-[22px] leading-snug font-bold">
+              {focus.primary.title}
+            </h2>
+            <p className="text-ink-2 mt-1 text-[13.5px] font-semibold">{focus.primary.detail}</p>
+          </>
+        ) : (
+          <EmptyState
+            title={t("focusEmptyTitle")}
+            hint={t("focusEmptyHint")}
+            icon={<Target size={26} aria-hidden />}
+            className="mt-1.5"
+          />
+        )}
 
         <div className="mt-4 mb-[18px] flex flex-wrap gap-2.5">
           {focus.stats.map((stat) => (
@@ -57,20 +69,22 @@ export default async function TodayFocus({
           ))}
         </div>
 
-        <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
-          <Link href={focus.primary.href} className="btn btn-primary">
-            <Play size={17} weight="fill" aria-hidden />
-            {t("startCta")}
-          </Link>
-          <Link
-            href="/review"
-            className="text-primary hover:bg-primary-soft inline-flex items-center gap-1 rounded px-2 py-1.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
-          >
-            {t("otherSuggestions")}
-            <ArrowRight size={14} aria-hidden />
-          </Link>
-          <span className="text-muted ml-auto text-[12.5px] font-bold">{focus.primary.meta}</span>
-        </div>
+        {focus.primary && (
+          <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+            <Link href={focus.primary.href} className="btn btn-primary">
+              <Play size={17} weight="fill" aria-hidden />
+              {t("startCta")}
+            </Link>
+            <Link
+              href="/review"
+              className="text-primary hover:bg-primary-soft inline-flex items-center gap-1 rounded px-2 py-1.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+            >
+              {t("otherSuggestions")}
+              <ArrowRight size={14} aria-hidden />
+            </Link>
+            <span className="text-muted ml-auto text-[12.5px] font-bold">{focus.primary.meta}</span>
+          </div>
+        )}
       </div>
     </section>
   );

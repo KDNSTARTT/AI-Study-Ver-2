@@ -52,6 +52,8 @@
   },
   "dashboard": {
     "focusKicker": "Today's focus",
+    "focusEmptyTitle": "Nothing to prioritize today",
+    "focusEmptyHint": "Add a study plan or materials to get suggestions.",
     "startCta": "Start studying",
     "otherSuggestions": "Other suggestions",
     "progressTitle": "This week's progress",

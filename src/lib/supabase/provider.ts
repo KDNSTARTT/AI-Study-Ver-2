@@ -472,13 +472,19 @@ export function createSupabaseDataProvider(): DataProvider {
         });
       }
 
-      const primary: FocusAction = {
-        kind: "flashcards",
-        title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
-        detail: "Ôn ngay để giữ chuỗi ngày học.",
-        href: "/review/flashcards",
-        meta: "Khoảng 15 phút",
-      };
+      // No real prioritization yet — only surface the
+      // flashcard action when cards are actually due, otherwise the UI
+      // renders its empty variant instead of "Ôn 0 thẻ".
+      const primary: FocusAction | null =
+        dueCount > 0
+          ? {
+              kind: "flashcards",
+              title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
+              detail: "Ôn ngay để giữ chuỗi ngày học.",
+              href: "/review/flashcards",
+              meta: "Khoảng 15 phút",
+            }
+          : null;
 
       const alternatives: FocusAction[] = [];
       const nextTask = tasks

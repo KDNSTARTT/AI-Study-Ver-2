@@ -52,6 +52,8 @@
   },
   "dashboard": {
     "focusKicker": "Trọng tâm hôm nay",
+    "focusEmptyTitle": "Chưa có việc cần ưu tiên hôm nay",
+    "focusEmptyHint": "Thêm kế hoạch học tập hoặc tài liệu để nhận gợi ý.",
     "startCta": "Bắt đầu ôn tập",
     "otherSuggestions": "Gợi ý việc khác",
     "progressTitle": "Tiến độ tuần này",

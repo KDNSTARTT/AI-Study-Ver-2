@@ -232,7 +232,8 @@ export interface FocusStat {
 
 export interface DashboardData {
   todayFocus: {
-    primary: FocusAction;
+    /** null = nothing to prioritize yet */
+    primary: FocusAction | null;
     alternatives: FocusAction[];
     stats: FocusStat[];
   };
