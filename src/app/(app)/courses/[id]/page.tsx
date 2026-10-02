@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/ui/state-blocks";
 import { COURSE_SOFT_CLASS } from "@/lib/course-color";
 import { getDataProvider } from "@/lib/data-provider";
 import { daysUntil } from "@/lib/dates";
-import type { CourseDetail } from "@/lib/types";
+import type { CourseDetail, MaterialAnalysis } from "@/lib/types";
 
 async function loadCourse(id: string): Promise<CourseDetail | null> {
   try {
@@ -21,9 +21,18 @@ async function loadCourse(id: string): Promise<CourseDetail | null> {
   }
 }
 
+async function loadAnalyses(id: string): Promise<Record<string, MaterialAnalysis>> {
+  try {
+    const analyses = await getDataProvider().getMaterialAnalyses(id);
+    return Object.fromEntries(analyses.map((analysis) => [analysis.materialId, analysis]));
+  } catch {
+    return {};
+  }
+}
+
 export default async function CourseDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const detail = await loadCourse(id);
+  const [detail, analysesByMaterial] = await Promise.all([loadCourse(id), loadAnalyses(id)]);
   if (!detail) notFound();
 
   const { course, materials, lessons, accuracyPct, dueCards } = detail;
@@ -206,6 +215,7 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
                     key={material.id}
                     material={material}
                     lessonHref={lesson && material.status === "analyzed" ? `/lessons/${lesson.id}` : undefined}
+                    analysis={analysesByMaterial[material.id]}
                   />
                 );
               })}

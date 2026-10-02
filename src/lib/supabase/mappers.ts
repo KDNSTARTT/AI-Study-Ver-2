@@ -9,6 +9,7 @@ import type {
   Lesson,
   LessonSection,
   Material,
+  MaterialAnalysis,
   MaterialStatus,
   MaterialType,
   PlanEntryStatus,
@@ -61,6 +62,18 @@ export interface MaterialRow {
   word_count: number | null;
   error_message: string | null;
   uploaded_at: string;
+}
+
+export interface MaterialAnalysisRow {
+  id: string;
+  user_id: string;
+  material_id: string;
+  summary: string;
+  topics: unknown;
+  key_concepts: unknown;
+  keywords: unknown;
+  review_questions: unknown;
+  generated_at: string;
 }
 
 export interface LessonRow {
@@ -209,6 +222,24 @@ export function toMaterial(row: MaterialRow): Material {
     wordCount: row.word_count ?? undefined,
     uploadedAt: iso(row.uploaded_at),
     errorMessage: row.error_message ?? undefined,
+  };
+}
+
+/** jsonb text arrays come back as parsed JSON; keep only string items. */
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+export function toMaterialAnalysis(row: MaterialAnalysisRow): MaterialAnalysis {
+  return {
+    id: row.id,
+    materialId: row.material_id,
+    summary: row.summary,
+    topics: asStringArray(row.topics),
+    keyConcepts: asStringArray(row.key_concepts),
+    keywords: asStringArray(row.keywords),
+    reviewQuestions: asStringArray(row.review_questions),
+    generatedAt: iso(row.generated_at),
   };
 }
 

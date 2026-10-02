@@ -998,3 +998,153 @@ describe("createSupabaseDataProvider — writes", () => {
     expect(new Date(String(updated.due_at)).getDate()).toBe(8);
   });
 });
+
+describe("createSupabaseDataProvider — material analysis", () => {
+  const baseMaterial = (overrides: Row): Row => ({
+    id: "m1",
+    user_id: "u1",
+    course_id: "c1",
+    name: "Giáo trình chương 1",
+    type: "pdf",
+    status: "pending",
+    storage_path: null,
+    raw_text: "Nội dung chương 1",
+    pages: 12,
+    word_count: null,
+    error_message: null,
+    uploaded_at: "2025-01-02T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const analysisInput = {
+    summary: "Chuỗi số và tiêu chuẩn hội tụ.",
+    topics: ["Chuỗi số"],
+    keyConcepts: ["Tiêu chuẩn so sánh"],
+    keywords: ["chuỗi"],
+    reviewQuestions: ["Chuỗi nào hội tụ?"],
+  };
+
+  it("upsertAnalysis inserts when the material has no analysis yet", async () => {
+    setTables({ profiles: [profileRow], materials: [baseMaterial({})], material_analyses: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.upsertAnalysis("m1", analysisInput);
+
+    const inserted = rowAt("material_analyses", 0);
+    expect(inserted.user_id).toBe("u1");
+    expect(inserted.material_id).toBe("m1");
+    expect(inserted.summary).toBe(analysisInput.summary);
+    expect(inserted.topics).toEqual(["Chuỗi số"]);
+    expect(inserted.key_concepts).toEqual(["Tiêu chuẩn so sánh"]);
+    expect(inserted.keywords).toEqual(["chuỗi"]);
+    expect(inserted.review_questions).toEqual(["Chuỗi nào hội tụ?"]);
+    expect(typeof inserted.generated_at).toBe("string");
+  });
+
+  it("upsertAnalysis updates the existing row instead of inserting a second one", async () => {
+    setTables({
+      profiles: [profileRow],
+      materials: [baseMaterial({})],
+      material_analyses: [
+        {
+          id: "ma-existing",
+          user_id: "u1",
+          material_id: "m1",
+          summary: "Bản cũ",
+          topics: [],
+          key_concepts: [],
+          keywords: [],
+          review_questions: [],
+          generated_at: "2025-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.upsertAnalysis("m1", analysisInput);
+
+    const all = (state.tables as Record<string, Row[]>).material_analyses;
+    expect(all).toHaveLength(1);
+    expect(all[0].id).toBe("ma-existing");
+    expect(all[0].summary).toBe(analysisInput.summary);
+    expect(all[0].key_concepts).toEqual(["Tiêu chuẩn so sánh"]);
+  });
+
+  it("updateMaterialStatus writes the status and the error message", async () => {
+    setTables({ profiles: [profileRow], materials: [baseMaterial({})] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.updateMaterialStatus("m1", "error", "AI provider returned 500: boom");
+    expect(rowAt("materials", 0).status).toBe("error");
+    expect(rowAt("materials", 0).error_message).toBe("AI provider returned 500: boom");
+  });
+
+  it("updateMaterialStatus clears the error message when none is given", async () => {
+    setTables({ profiles: [profileRow], materials: [baseMaterial({ error_message: "cũ" })] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.updateMaterialStatus("m1", "analyzed");
+    expect(rowAt("materials", 0).status).toBe("analyzed");
+    expect(rowAt("materials", 0).error_message).toBeNull();
+  });
+
+  it("getMaterialAnalyses maps rows and filters by course", async () => {
+    setTables({
+      profiles: [profileRow],
+      materials: [
+        baseMaterial({ id: "m1", course_id: "c1" }),
+        baseMaterial({ id: "m2", course_id: "c2" }),
+      ],
+      material_analyses: [
+        {
+          id: "ma1",
+          user_id: "u1",
+          material_id: "m1",
+          summary: "Phân tích m1",
+          topics: ["T"],
+          key_concepts: ["K"],
+          keywords: ["k"],
+          review_questions: ["Q"],
+          generated_at: "2025-01-02T00:00:00.000Z",
+        },
+        {
+          id: "ma2",
+          user_id: "u1",
+          material_id: "m2",
+          summary: "Phân tích m2",
+          topics: [],
+          key_concepts: [],
+          keywords: [],
+          review_questions: [],
+          generated_at: "2025-01-03T00:00:00.000Z",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const all = await provider.getMaterialAnalyses();
+    expect(all.map((a) => a.materialId)).toEqual(["m1", "m2"]);
+    expect(all[0]).toMatchObject({
+      id: "ma1",
+      materialId: "m1",
+      summary: "Phân tích m1",
+      topics: ["T"],
+      keyConcepts: ["K"],
+      reviewQuestions: ["Q"],
+      generatedAt: "2025-01-02T00:00:00.000Z",
+    });
+
+    const onlyC1 = await provider.getMaterialAnalyses("c1");
+    expect(onlyC1.map((a) => a.materialId)).toEqual(["m1"]);
+  });
+
+  it("getMaterialAnalysisInput returns course, name and raw text for one material", async () => {
+    setTables({ profiles: [profileRow], materials: [baseMaterial({})] });
+    const provider = createSupabaseDataProvider();
+
+    const input = await provider.getMaterialAnalysisInput("m1");
+    expect(input).toEqual({ courseId: "c1", name: "Giáo trình chương 1", rawText: "Nội dung chương 1" });
+
+    expect(await provider.getMaterialAnalysisInput("missing")).toBeNull();
+  });
+});

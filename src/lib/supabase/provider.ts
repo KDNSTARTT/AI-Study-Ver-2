@@ -5,6 +5,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
+import type { AnalysisResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
@@ -14,6 +15,7 @@ import {
   toKnowledgeGap,
   toLesson,
   toMaterial,
+  toMaterialAnalysis,
   toPlanEntry,
   toProfile,
   toQuiz,
@@ -23,6 +25,7 @@ import {
   type FlashcardRow,
   type KnowledgeGapRow,
   type LessonRow,
+  type MaterialAnalysisRow,
   type MaterialRow,
   type ProfileRow,
   type QuizAttemptRow,
@@ -42,6 +45,7 @@ import type {
   FocusStat,
   Lesson,
   Material,
+  MaterialAnalysis,
   ProgressData,
   Quiz,
   ReviewSuggestion,
@@ -206,6 +210,93 @@ export function createSupabaseDataProvider(): DataProvider {
         await (courseId ? query.eq("course_id", courseId) : query),
       );
       return data.map(toMaterial);
+    },
+
+    async getMaterialAnalysisInput(
+      materialId: string,
+    ): Promise<{ courseId: string; name: string; rawText: string | null } | null> {
+      const supabase = await db();
+      const row = maybeOne(
+        await supabase
+          .from("materials")
+          .select("course_id, name, raw_text")
+          .eq("id", materialId)
+          .maybeSingle(),
+      ) as { course_id: string; name: string; raw_text: string | null } | null;
+      if (!row) return null;
+      return { courseId: row.course_id, name: row.name, rawText: row.raw_text };
+    },
+
+    async getMaterialAnalyses(courseId?: string): Promise<MaterialAnalysis[]> {
+      const supabase = await db();
+      const analysisRows = rows<MaterialAnalysisRow>(
+        await supabase.from("material_analyses").select("*").order("generated_at"),
+      );
+      if (courseId === undefined) return analysisRows.map(toMaterialAnalysis);
+      // material_analyses carries no course_id: scope through the materials of the course
+      const materialRows = rows<{ id: string }>(
+        await supabase.from("materials").select("id").eq("course_id", courseId),
+      );
+      const materialIds = new Set(materialRows.map((m) => m.id));
+      return analysisRows
+        .filter((analysis) => materialIds.has(analysis.material_id))
+        .map(toMaterialAnalysis);
+    },
+
+    async upsertAnalysis(materialId: string, analysis: AnalysisResult): Promise<void> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      // select-then-update-or-insert: no unique constraint on material_id,
+      // so .upsert() would happily write a second row per material.
+      const existing = maybeOne(
+        await supabase
+          .from("material_analyses")
+          .select("id")
+          .eq("material_id", materialId)
+          .maybeSingle(),
+      ) as { id: string } | null;
+      const payload = {
+        summary: analysis.summary,
+        topics: analysis.topics,
+        key_concepts: analysis.keyConcepts,
+        keywords: analysis.keywords,
+        review_questions: analysis.reviewQuestions,
+        generated_at: new Date().toISOString(),
+      };
+      if (existing) {
+        maybeOne(
+          await supabase
+            .from("material_analyses")
+            .update(payload)
+            .eq("id", existing.id)
+            .select("id")
+            .maybeSingle(),
+        );
+        return;
+      }
+      maybeOne(
+        await supabase
+          .from("material_analyses")
+          .insert({ user_id: userId, material_id: materialId, ...payload })
+          .select("id")
+          .maybeSingle(),
+      );
+    },
+
+    async updateMaterialStatus(
+      materialId: string,
+      status: Material["status"],
+      errorMessage?: string,
+    ): Promise<void> {
+      const supabase = await db();
+      maybeOne(
+        await supabase
+          .from("materials")
+          .update({ status, error_message: errorMessage ?? null })
+          .eq("id", materialId)
+          .select("id")
+          .maybeSingle(),
+      );
     },
 
     async getLesson(id: string): Promise<Lesson> {

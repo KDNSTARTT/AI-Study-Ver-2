@@ -3,6 +3,7 @@
 // prototype always shows fresh deadlines. Nothing here persists.
 
 import type { DataProvider } from "../data-provider";
+import type { AnalysisResult } from "../ai/schemas";
 import type {
   Course,
   DashboardData,
@@ -11,6 +12,7 @@ import type {
   KnowledgeGap,
   Lesson,
   Material,
+  MaterialAnalysis,
   ProgressData,
   Quiz,
   ReviewSuggestion,
@@ -143,6 +145,104 @@ const materials: Material[] = [
     uploadedAt: isoDate(0),
   },
 ];
+
+// ---------- Material analyses (mock AI output, Vietnamese) ----------
+
+/** Canned analysis the mock "AI" returns for any material, flavored by name. */
+export function mockCannedAnalysis(name: string): AnalysisResult {
+  return {
+    summary: `Bản phân tích (mẫu) cho tài liệu "${name}". Tài liệu trình bày các nội dung chính kèm ví dụ minh họa, phù hợp để ôn tập trước kỳ thi.`,
+    topics: ["Khái niệm nền tảng", "Ví dụ và bài tập mẫu", "Điểm cần nhớ khi thi"],
+    keyConcepts: ["Định nghĩa cốt lõi của chủ đề", "Công thức hoặc quy tắc cần thuộc", "Lỗi thường gặp khi làm bài"],
+    keywords: ["ôn tập", "tổng hợp", name.slice(0, 24)],
+    reviewQuestions: [
+      "Nêu khái niệm chính mà tài liệu giới thiệu?",
+      "Cho một ví dụ áp dụng nội dung của tài liệu.",
+      "Điểm nào dễ nhầm nhất trong tài liệu?",
+    ],
+  };
+}
+
+const analyses = new Map<string, MaterialAnalysis>(
+  [
+    {
+      id: "analysis-mat-c1-ch1",
+      materialId: "mat-c1-ch1",
+      summary:
+        "Chương 1 giới thiệu chuỗi số, tính hội tụ và tiêu chuẩn so sánh, kèm ví dụ tính tổng và xét hội tụ.",
+      topics: ["Định nghĩa chuỗi số", "Chuỗi hình học", "Tiêu chuẩn so sánh"],
+      keyConcepts: [
+        "Giới hạn của dãy tổng riêng quyết định tính hội tụ",
+        "Chuỗi hình học hội tụ khi |q| < 1",
+        "Tiêu chuẩn so sánh với chuỗi p",
+      ],
+      keywords: ["chuỗi số", "hội tụ", "tiêu chuẩn so sánh", "chuỗi hình học"],
+      reviewQuestions: [
+        "Chuỗi hình học hội tụ khi nào?",
+        "Phát biểu tiêu chuẩn so sánh.",
+        "Cho ví dụ một chuỗi hội tụ và một chuỗi phân kỳ.",
+      ],
+      generatedAt: isoDate(-3),
+    },
+    {
+      id: "analysis-mat-c1-ch4",
+      materialId: "mat-c1-ch4",
+      summary:
+        "Chương 4 trình bày hàm nhiều biến: miền xác định, đạo hàm riêng và cực trị có điều kiện.",
+      topics: ["Miền xác định", "Đạo hàm riêng", "Cực trị có điều kiện"],
+      keyConcepts: [
+        "Đạo hàm riêng lấy theo từng biến",
+        "Gradient và điểm tới hạn",
+        "Phương pháp nhân tử Lagrange",
+      ],
+      keywords: ["hàm nhiều biến", "đạo hàm riêng", "gradient", "Lagrange"],
+      reviewQuestions: [
+        "Tính đạo hàm riêng của f(x, y) = x^2 y.",
+        "Điểm tới hạn thỏa điều kiện gì?",
+        "Khi nào dùng nhân tử Lagrange?",
+      ],
+      generatedAt: isoDate(-5),
+    },
+    {
+      id: "analysis-mat-c2-graph",
+      materialId: "mat-c2-graph",
+      summary:
+        "Bài giảng hệ thống hóa cây, đồ thị và các thuật toán duyệt cơ bản cùng độ phức tạp tương ứng.",
+      topics: ["Đồ thị và biểu diễn", "Cây và tính chất", "Duyệt BFS và DFS"],
+      keyConcepts: [
+        "Biểu diễn đồ thị bằng danh sách kề",
+        "Cây là đồ thị liên thông không có chu trình",
+        "BFS và DFS chạy trong O(V + E)",
+      ],
+      keywords: ["đồ thị", "cây", "BFS", "DFS"],
+      reviewQuestions: [
+        "Phân biệt cây và đồ thị tổng quát.",
+        "Trình bày BFS và nêu độ phức tạp.",
+        "Khi nào chọn DFS thay vì BFS?",
+      ],
+      generatedAt: isoDate(-4),
+    },
+    {
+      id: "analysis-mat-c2-paste",
+      materialId: "mat-c2-paste",
+      summary:
+        "Tóm tắt ký hiệu độ phức tạp Big-O, các lớp thường gặp và cách so sánh chi phí thuật toán.",
+      topics: ["Ký hiệu Big-O", "Các lớp độ phức tạp", "Phân tích vòng lặp"],
+      keyConcepts: [
+        "Big-O là chặn trên của tốc độ tăng",
+        "Các lớp O(1), O(log n), O(n), O(n log n), O(n^2)",
+        "Vòng lặp lồng nhau nhân chi phí",
+      ],
+      keywords: ["Big-O", "độ phức tạp", "thuật toán"],
+      reviewQuestions: [
+        "Big-O mô tả điều gì về thuật toán?",
+        "Sắp xếp các lớp độ phức tạp tăng dần.",
+        "Độ phức tạp của hai vòng lặp lồng nhau là bao nhiêu?",
+      ],
+      generatedAt: isoDate(-2),
+    },
+  ].map((analysis) => [analysis.materialId, analysis]),
+);
 
 // ---------- Lessons ----------
 
@@ -836,7 +936,8 @@ export const mockDataProvider: DataProvider = {
       courseId: input.courseId,
       name: input.name,
       type: input.type,
-      status: "analyzed",
+      // the analyze flow (Analyze button) moves it to analyzed with a canned analysis
+      status: "pending",
       ...(input.type === "pdf" || input.type === "docx"
         ? { pages: Math.max(1, Math.round((input.sizeBytes ?? 145_000) / 47_300)) }
         : {
@@ -960,6 +1061,41 @@ export const mockDataProvider: DataProvider = {
         (f) => f.courseId === id && new Date(f.srs.dueAt) <= new Date(),
       ).length,
     };
+  },
+
+  async getMaterialAnalysisInput(
+    materialId: string,
+  ): Promise<{ courseId: string; name: string; rawText: string | null } | null> {
+    const material = materials.find((m) => m.id === materialId);
+    if (!material) return null;
+    return { courseId: material.courseId, name: material.name, rawText: null };
+  },
+
+  async getMaterialAnalyses(courseId?: string): Promise<MaterialAnalysis[]> {
+    return [...analyses.values()].filter(
+      (a) => !courseId || materials.find((m) => m.id === a.materialId)?.courseId === courseId,
+    );
+  },
+
+  async upsertAnalysis(materialId: string, analysis: AnalysisResult): Promise<void> {
+    const previous = analyses.get(materialId);
+    analyses.set(materialId, {
+      id: previous?.id ?? `analysis-${materialId}`,
+      materialId,
+      ...analysis,
+      generatedAt: new Date().toISOString(),
+    });
+  },
+
+  async updateMaterialStatus(
+    materialId: string,
+    status: Material["status"],
+    errorMessage?: string,
+  ): Promise<void> {
+    const material = materials.find((m) => m.id === materialId);
+    if (!material) throw new Error(`Material not found: ${materialId}`);
+    material.status = status;
+    material.errorMessage = errorMessage;
   },
 
   async getMaterials(courseId?: string) {

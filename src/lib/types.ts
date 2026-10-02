@@ -37,6 +37,18 @@ export interface Material {
 // Every AI-generated content type carries a source and stays user-editable.
 export type ContentSource = "ai" | "manual" | "ai_edited";
 
+/** AI analysis of one material (material_analyses row). Regenerable working data. */
+export interface MaterialAnalysis {
+  id: string;
+  materialId: string;
+  summary: string;
+  topics: string[];
+  keyConcepts: string[];
+  keywords: string[];
+  reviewQuestions: string[];
+  generatedAt: string;
+}
+
 export interface LessonSection {
   heading: string;
   paragraphs: string[];

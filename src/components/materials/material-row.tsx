@@ -1,18 +1,25 @@
+"use client";
+
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
   ArrowRight,
+  CaretDown,
+  CaretUp,
   ClipboardText,
   FileDoc,
   FilePdf,
   FileText,
+  Sparkle,
+  SpinnerGap,
   WarningCircle,
 } from "@phosphor-icons/react/dist/ssr";
 import type { ComponentType } from "react";
-import { Fragment } from "react";
+import { Fragment, useState, useTransition } from "react";
 
+import { analyzeMaterialAction } from "@/lib/actions/ai";
 import { daysUntil } from "@/lib/dates";
-import type { Material } from "@/lib/types";
+import type { Material, MaterialAnalysis } from "@/lib/types";
 
 const TYPE_ICON: Record<Material["type"], ComponentType<{ size?: number; className?: string }>> = {
   pdf: FilePdf,
@@ -42,17 +49,48 @@ const STATUS_LABEL_KEY: Record<Material["status"], string> = {
   error: "statusError",
 };
 
+const ANALYZE_BUTTON =
+  "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--r-btn)] px-2.5 py-1.5 text-[12px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft disabled:cursor-default disabled:opacity-60";
+const ANALYZE_FIRST = "bg-primary-soft text-primary hover:bg-primary-soft/80";
+const ANALYZE_AGAIN = "border-border bg-surface text-ink-2 hover:bg-surface-2 border";
+
+const CHIP =
+  "bg-surface text-ink-2 border-border inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold";
+const SECTION_LABEL =
+  "text-muted text-[10.5px] font-extrabold tracking-[0.5px] uppercase";
+
 export default function MaterialRow({
   material,
   courseName,
   lessonHref,
+  analysis,
 }: {
   material: Material;
   courseName?: string;
   lessonHref?: string;
+  analysis?: MaterialAnalysis | null;
 }) {
   const t = useTranslations("materials");
   const Icon = TYPE_ICON[material.type];
+
+  const [pending, startTransition] = useTransition();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  function runAnalyze() {
+    if (pending) return;
+    setActionError(null);
+    startTransition(async () => {
+      const result = await analyzeMaterialAction(material.id);
+      if (!result.ok) {
+        setActionError(
+          t(result.error === "noText" ? "analyzeNoText" : result.error === "aiFailed" ? "aiFailed" : "failed"),
+        );
+        return;
+      }
+      setExpanded(true);
+    });
+  }
 
   const ago = -daysUntil(material.uploadedAt);
   const uploadedLabel =
@@ -73,48 +111,133 @@ export default function MaterialRow({
     uploadedLabel,
   ].filter((part): part is string => Boolean(part));
 
+  const showAnalyze = material.status !== "processing";
+
   return (
-    <div className="border-border flex items-center gap-3 border-b border-dashed py-3 last:border-b-0">
-      <span className="bg-surface-2 text-ink-2 flex size-10 shrink-0 items-center justify-center rounded-[var(--r-btn)]">
-        <Icon size={20} aria-hidden />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="text-ink truncate text-[14px] font-extrabold">{material.name}</div>
-        <div className="text-muted mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] font-semibold">
-          {metaParts.map((part, i) => (
-            <Fragment key={i}>
-              {i > 0 && (
-                <span aria-hidden="true" className="opacity-60">
-                  ·
-                </span>
-              )}
-              <span className="truncate">{part}</span>
-            </Fragment>
-          ))}
-        </div>
-        {material.status === "error" && material.errorMessage && (
-          <div className="text-red mt-1 flex items-center gap-1 text-[12px] font-bold">
-            <WarningCircle size={13} aria-hidden />
-            {material.errorMessage}
-          </div>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-2">
-        {lessonHref && (
-          <Link
-            href={lessonHref}
-            className="text-primary hover:bg-primary-soft inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12.5px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
-          >
-            {t("openLesson")}
-            <ArrowRight size={12} aria-hidden />
-          </Link>
-        )}
-        <span
-          className={`rounded-full px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap ${STATUS_CLASS[material.status]}`}
-        >
-          {t(STATUS_LABEL_KEY[material.status])}
+    <div className="border-border flex flex-col border-b border-dashed py-3 last:border-b-0">
+      <div className="flex items-center gap-3">
+        <span className="bg-surface-2 text-ink-2 flex size-10 shrink-0 items-center justify-center rounded-[var(--r-btn)]">
+          <Icon size={20} aria-hidden />
         </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-ink truncate text-[14px] font-extrabold">{material.name}</div>
+          <div className="text-muted mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] font-semibold">
+            {metaParts.map((part, i) => (
+              <Fragment key={i}>
+                {i > 0 && (
+                  <span aria-hidden="true" className="opacity-60">
+                    ·
+                  </span>
+                )}
+                <span className="truncate">{part}</span>
+              </Fragment>
+            ))}
+          </div>
+          {material.status === "error" && material.errorMessage && (
+            <div className="text-red mt-1 flex items-center gap-1 text-[12px] font-bold">
+              <WarningCircle size={13} aria-hidden />
+              {material.errorMessage}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <div className="flex items-center gap-2">
+            {showAnalyze && (
+              <button
+                type="button"
+                className={`${ANALYZE_BUTTON} ${material.status === "pending" ? ANALYZE_FIRST : ANALYZE_AGAIN}`}
+                disabled={pending}
+                onClick={runAnalyze}
+              >
+                {pending ? (
+                  <SpinnerGap size={14} className="animate-spin" aria-hidden />
+                ) : (
+                  <Sparkle size={14} weight="fill" aria-hidden />
+                )}
+                {pending ? t("analyzing") : material.status === "pending" ? t("analyze") : t("reanalyze")}
+              </button>
+            )}
+            {lessonHref && (
+              <Link
+                href={lessonHref}
+                className="text-primary hover:bg-primary-soft inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12.5px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+              >
+                {t("openLesson")}
+                <ArrowRight size={12} aria-hidden />
+              </Link>
+            )}
+            <span
+              className={`rounded-full px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap ${STATUS_CLASS[material.status]}`}
+            >
+              {t(STATUS_LABEL_KEY[material.status])}
+            </span>
+          </div>
+          {analysis && material.status === "analyzed" && (
+            <button
+              type="button"
+              className="text-muted hover:text-primary hover:bg-primary-soft inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[12px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? <CaretUp size={12} aria-hidden /> : <CaretDown size={12} aria-hidden />}
+              {expanded ? t("hideAnalysis") : t("viewAnalysis")}
+            </button>
+          )}
+          {actionError && (
+            <div className="text-red flex items-center gap-1 text-right text-[12px] font-bold">
+              <WarningCircle size={13} aria-hidden />
+              {actionError}
+            </div>
+          )}
+        </div>
       </div>
+
+      {expanded && analysis && (
+        <div className="bg-surface-2 mt-3 flex flex-col gap-3 rounded-[var(--r-btn)] p-3.5 shadow-[inset_0_-2px_0_rgba(42,33,25,0.05),inset_0_1px_0_rgba(255,255,255,0.8)]">
+          <div>
+            <div className={SECTION_LABEL}>{t("analysisSummary")}</div>
+            <p className="text-ink-2 mt-1 text-[13px] font-semibold leading-relaxed">{analysis.summary}</p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <div className={SECTION_LABEL}>{t("analysisTopics")}</div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {analysis.topics.map((topic) => (
+                  <span key={topic} className={CHIP}>
+                    {topic}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className={SECTION_LABEL}>{t("analysisKeywords")}</div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {analysis.keywords.map((keyword) => (
+                  <span key={keyword} className={CHIP}>
+                    {keyword}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div>
+            <div className={SECTION_LABEL}>{t("analysisKeyConcepts")}</div>
+            <ul className="text-ink-2 mt-1.5 flex list-disc flex-col gap-1 pl-5 text-[13px] font-semibold">
+              {analysis.keyConcepts.map((concept) => (
+                <li key={concept}>{concept}</li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <div className={SECTION_LABEL}>{t("analysisReviewQuestions")}</div>
+            <ol className="text-ink-2 mt-1.5 flex list-decimal flex-col gap-1 pl-5 text-[13px] font-semibold">
+              {analysis.reviewQuestions.map((question) => (
+                <li key={question}>{question}</li>
+              ))}
+            </ol>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

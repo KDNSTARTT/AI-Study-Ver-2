@@ -9,7 +9,7 @@ import PasteTextDialog from "@/components/materials/paste-text-dialog";
 import UploadMaterialDialog from "@/components/materials/upload-material-dialog";
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
-import type { Course, Material } from "@/lib/types";
+import type { Course, Material, MaterialAnalysis } from "@/lib/types";
 
 const PILL_BASE =
   "cursor-pointer rounded-full px-3.5 py-1.5 text-[12.5px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft";
@@ -19,9 +19,11 @@ const PILL_IDLE = "border-border text-ink-2 border bg-surface hover:bg-surface-2
 export default function MaterialsBoard({
   materials,
   courses,
+  analyses,
 }: {
   materials: Material[];
   courses: Course[];
+  analyses: Record<string, MaterialAnalysis>;
 }) {
   const t = useTranslations("materials");
   const [filter, setFilter] = useState<string | null>(null);
@@ -89,6 +91,7 @@ export default function MaterialsBoard({
                 key={material.id}
                 material={material}
                 courseName={courseName(material.courseId)}
+                analysis={analyses[material.id]}
               />
             ))}
           </div>

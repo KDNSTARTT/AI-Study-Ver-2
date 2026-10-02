@@ -8,6 +8,7 @@ import {
   toKnowledgeGap,
   toLesson,
   toMaterial,
+  toMaterialAnalysis,
   toPlanEntry,
   toProfile,
   toQuiz,
@@ -18,6 +19,7 @@ import {
   type FlashcardRow,
   type KnowledgeGapRow,
   type LessonRow,
+  type MaterialAnalysisRow,
   type MaterialRow,
   type ProfileRow,
   type QuizAttemptRow,
@@ -387,5 +389,37 @@ describe("toProfile", () => {
     expect(toProfile({ ...row, last_active_date: null }, 0).lastActiveDate).toBe(
       "",
     );
+  });
+});
+
+describe("toMaterialAnalysis", () => {
+  const row: MaterialAnalysisRow = {
+    id: "ma1",
+    user_id: "u1",
+    material_id: "mat1",
+    summary: "Chuỗi số hội tụ và tiêu chuẩn so sánh.",
+    topics: ["Chuỗi số", "Tiêu chuẩn so sánh"],
+    key_concepts: ["Tiêu chuẩn so sánh với p > 1"],
+    keywords: ["chuỗi", "hội tụ"],
+    review_questions: ["Khi nào chuỗi p-hội tụ?"],
+    generated_at: "2026-10-02T03:00:00+00:00",
+  };
+
+  it("maps snake_case jsonb columns to the app type", () => {
+    expect(toMaterialAnalysis(row)).toEqual({
+      id: "ma1",
+      materialId: "mat1",
+      summary: "Chuỗi số hội tụ và tiêu chuẩn so sánh.",
+      topics: ["Chuỗi số", "Tiêu chuẩn so sánh"],
+      keyConcepts: ["Tiêu chuẩn so sánh với p > 1"],
+      keywords: ["chuỗi", "hội tụ"],
+      reviewQuestions: ["Khi nào chuỗi p-hội tụ?"],
+      generatedAt: iso(row.generated_at),
+    });
+  });
+
+  it("keeps only string items and tolerates non-array jsonb values", () => {
+    expect(toMaterialAnalysis({ ...row, topics: ["ok", 42, null] as unknown as string[] }).topics).toEqual(["ok"]);
+    expect(toMaterialAnalysis({ ...row, keywords: "chuỗi" as unknown as string[] }).keywords).toEqual([]);
   });
 });

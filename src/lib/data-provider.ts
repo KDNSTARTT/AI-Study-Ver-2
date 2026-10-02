@@ -5,6 +5,7 @@ import type {
   Flashcard,
   Lesson,
   Material,
+  MaterialAnalysis,
   Profile,
   ProgressData,
   Quiz,
@@ -13,6 +14,7 @@ import type {
   StudyPlanEntry,
   Task,
 } from "./types";
+import type { AnalysisResult } from "./ai/schemas";
 import { mockDataProvider } from "./mock/data";
 import { createSupabaseDataProvider } from "./supabase/provider";
 import { isSupabaseConfigured } from "./supabase/config";
@@ -56,6 +58,24 @@ export interface DataProvider {
   getCourse(id: string): Promise<CourseDetail>;
   /** omit courseId to get all materials (Materials screen) */
   getMaterials(courseId?: string): Promise<Material[]>;
+  /** AI analysis input for one material; null when the material does not exist */
+  getMaterialAnalysisInput(
+    materialId: string,
+  ): Promise<{ courseId: string; name: string; rawText: string | null } | null>;
+  /** analyses for one course's materials, or all materials when courseId is omitted */
+  getMaterialAnalyses(courseId?: string): Promise<MaterialAnalysis[]>;
+  /**
+   * Writes the AI analysis for one material. Select-then-update-or-insert:
+   * material_analyses has no unique constraint on material_id, so upsert()
+   * is not usable.
+   */
+  upsertAnalysis(materialId: string, analysis: AnalysisResult): Promise<void>;
+  /** analysis status flow: pending -> processing -> analyzed | error */
+  updateMaterialStatus(
+    materialId: string,
+    status: Material["status"],
+    errorMessage?: string,
+  ): Promise<void>;
   getLesson(id: string): Promise<Lesson>;
   getDueFlashcards(courseId?: string): Promise<Flashcard[]>;
   /** mock mutation: advances the in-memory SRS state of one card (lost on server restart) */

@@ -144,7 +144,19 @@
     "uploadedDaysAgo": "{count, plural, one {# day ago} other {# days ago}}",
     "emptyAll": "No materials yet.",
     "emptyFilter": "This course has no materials.",
-    "openLesson": "Open lesson"
+    "openLesson": "Open lesson",
+    "analyze": "Analyze with AI",
+    "reanalyze": "Analyze again",
+    "analyzing": "Analyzing",
+    "viewAnalysis": "View analysis",
+    "hideAnalysis": "Hide analysis",
+    "analysisSummary": "Summary",
+    "analysisTopics": "Topics",
+    "analysisKeyConcepts": "Key concepts",
+    "analysisKeywords": "Keywords",
+    "analysisReviewQuestions": "Review questions",
+    "analyzeNoText": "This material has no extracted text to analyze.",
+    "aiFailed": "AI analysis failed, see the material status for details."
   },
   "lessons": {
     "title": "Lessons",

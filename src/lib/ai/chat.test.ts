@@ -237,6 +237,26 @@ describe("chatJSON", () => {
     expect((error as Error).message).toMatch(/non-JSON/i);
   });
 
+  it("maps a timeout during the body read to a timeout AIError, not a body error", async () => {
+    stubFetch(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw Object.assign(new Error("The operation was aborted due to timeout"), {
+          name: "TimeoutError",
+        });
+      },
+    }));
+
+    const error = await chatJSON({ system: "s", user: "u", schema: replySchema }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(error).toBeInstanceOf(AIError);
+    expect((error as AIError).kind).toBe("timeout");
+    expect((error as Error).message).toMatch(/timed out/i);
+  });
+
   it("wraps a missing message content as a request error", async () => {
     stubFetch(async () => modelReply(""));
 

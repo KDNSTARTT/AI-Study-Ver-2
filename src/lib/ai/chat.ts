@@ -169,7 +169,12 @@ async function request(model: string, messages: ChatMessage[], config: AIConfig)
     );
   }
 
-  const payload: unknown = await response.json().catch(() => {
+  const payload: unknown = await response.json().catch((error: unknown) => {
+    // A slow provider can trip the timeout while the body is still streaming;
+    // that abort must surface as a timeout, not as a malformed-body error.
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new AIError("timeout", `AI request timed out after ${TIMEOUT_MS / 1000}s`);
+    }
     throw new AIError("request", "AI provider returned a non-JSON body");
   });
 

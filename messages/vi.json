@@ -144,7 +144,19 @@
     "uploadedDaysAgo": "{count} ngày trước",
     "emptyAll": "Chưa có tài liệu nào.",
     "emptyFilter": "Môn này chưa có tài liệu.",
-    "openLesson": "Mở bài học"
+    "openLesson": "Mở bài học",
+    "analyze": "Phân tích bằng AI",
+    "reanalyze": "Phân tích lại",
+    "analyzing": "Đang phân tích",
+    "viewAnalysis": "Xem phân tích",
+    "hideAnalysis": "Ẩn phân tích",
+    "analysisSummary": "Tóm tắt",
+    "analysisTopics": "Chủ đề",
+    "analysisKeyConcepts": "Khái niệm chính",
+    "analysisKeywords": "Từ khóa",
+    "analysisReviewQuestions": "Câu hỏi tự ôn",
+    "analyzeNoText": "Tài liệu chưa có nội dung để phân tích.",
+    "aiFailed": "AI phân tích thất bại, xem chi tiết ở trạng thái tài liệu."
   },
   "lessons": {
     "title": "Bài học",
