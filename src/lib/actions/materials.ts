@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 
 import { getDataProvider } from "@/lib/data-provider";
-import { MAX_MATERIAL_BYTES, extractMaterialText } from "@/lib/extract";
+import { MAX_MATERIAL_BYTES, countWords, extractMaterialText } from "@/lib/extract";
 
 const SUPPORTED_TYPES = new Set(["pdf", "docx", "txt"]);
 
@@ -27,6 +27,7 @@ export async function createMaterialAction(formData: FormData) {
   let type: "pdf" | "docx" | "txt" | "paste" = "paste";
   let bytes: Uint8Array | undefined;
   let sizeBytes = 0;
+  let contentType: string | undefined;
 
   if (file instanceof File && file.size > 0) {
     const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
@@ -39,6 +40,7 @@ export async function createMaterialAction(formData: FormData) {
     name = name || file.name.slice(0, 120);
     type = extension as "pdf" | "docx" | "txt";
     sizeBytes = file.size;
+    contentType = file.type;
     bytes = new Uint8Array(await file.arrayBuffer());
   } else if (text.trim()) {
     name = name || text.trim().slice(0, 60);
@@ -49,7 +51,7 @@ export async function createMaterialAction(formData: FormData) {
   try {
     const provider = getDataProvider();
     if (type === "paste") {
-      await provider.createMaterial({ courseId, name, type, sizeBytes, text });
+      await provider.createMaterial({ courseId, name, type, sizeBytes, text, wordCount: countWords(text) });
     } else {
       const extraction = await extractMaterialText(type, bytes!).catch(() => null);
       if (!extraction) {
@@ -69,6 +71,7 @@ export async function createMaterialAction(formData: FormData) {
         name,
         type,
         sizeBytes,
+        contentType,
         fileBytes: bytes,
         text: extraction.text,
         pages: extraction.pages,

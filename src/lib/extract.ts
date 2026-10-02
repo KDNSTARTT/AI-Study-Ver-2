@@ -18,7 +18,7 @@ export interface ExtractedText {
   wordCount: number;
 }
 
-function countWords(text: string): number {
+export function countWords(text: string): number {
   const matches = text.trim().match(/[\p{L}\p{N}']+/gu);
   return matches ? matches.length : 0;
 }
