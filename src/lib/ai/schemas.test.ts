@@ -1,0 +1,178 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  analysisSchema,
+  flashcardsSchema,
+  lessonSchema,
+  quizSchema,
+} from "./schemas";
+
+const validAnalysis = {
+  summary: "Derivative rules and their applications.",
+  topics: ["Power rule", "Product rule"],
+  keyConcepts: ["d/dx x^n = n*x^(n-1)"],
+  keywords: ["derivative", "calculus"],
+  reviewQuestions: ["When does the product rule apply?"],
+};
+
+const validLesson = {
+  title: "Derivative Rules",
+  summary: "Covers the common differentiation rules.",
+  estimatedMinutes: 25,
+  sections: [
+    {
+      heading: "Power rule",
+      paragraphs: ["The power rule states..."],
+      keyPoints: ["d/dx x^n = n*x^(n-1)"],
+    },
+  ],
+};
+
+const validQuiz = {
+  title: "Derivative rules check",
+  questions: [
+    {
+      type: "mcq",
+      prompt: "d/dx x^2 = ?",
+      options: ["2x", "x", "x^2"],
+      answerIndex: 0,
+      explanation: "Power rule.",
+      topic: "Power rule",
+    },
+    {
+      type: "true_false",
+      prompt: "The derivative of a constant is 0.",
+      answer: true,
+    },
+    {
+      type: "fill",
+      prompt: "d/dx x^3 = ___",
+      acceptedAnswers: ["3x^2", "3x²"],
+    },
+  ],
+};
+
+describe("analysisSchema", () => {
+  it("accepts a complete analysis", () => {
+    expect(analysisSchema.safeParse(validAnalysis).success).toBe(true);
+  });
+
+  it("rejects an empty summary", () => {
+    expect(analysisSchema.safeParse({ ...validAnalysis, summary: "" }).success).toBe(false);
+  });
+
+  it("rejects non-array topics", () => {
+    expect(analysisSchema.safeParse({ ...validAnalysis, topics: "calculus" }).success).toBe(false);
+  });
+
+  it("rejects missing fields", () => {
+    const rest: Record<string, unknown> = { ...validAnalysis };
+    delete rest.keywords;
+    expect(analysisSchema.safeParse(rest).success).toBe(false);
+  });
+});
+
+describe("lessonSchema", () => {
+  it("accepts a complete lesson", () => {
+    expect(lessonSchema.safeParse(validLesson).success).toBe(true);
+  });
+
+  it("rejects a fractional estimatedMinutes", () => {
+    expect(lessonSchema.safeParse({ ...validLesson, estimatedMinutes: 12.5 }).success).toBe(false);
+  });
+
+  it("rejects an empty sections array", () => {
+    expect(lessonSchema.safeParse({ ...validLesson, sections: [] }).success).toBe(false);
+  });
+
+  it("rejects a section without paragraphs", () => {
+    const section = { heading: "H", paragraphs: [], keyPoints: ["k"] };
+    expect(lessonSchema.safeParse({ ...validLesson, sections: [section] }).success).toBe(false);
+  });
+});
+
+describe("flashcardsSchema", () => {
+  it("accepts a deck of cards", () => {
+    const deck = { cards: [{ front: "d/dx x^2", back: "2x", topic: "Power rule" }] };
+    expect(flashcardsSchema.safeParse(deck).success).toBe(true);
+  });
+
+  it("defaults an omitted topic to an empty string", () => {
+    const deck = { cards: [{ front: "f", back: "b" }] };
+    const result = flashcardsSchema.safeParse(deck);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.cards[0].topic).toBe("");
+  });
+
+  it("rejects an empty deck", () => {
+    expect(flashcardsSchema.safeParse({ cards: [] }).success).toBe(false);
+  });
+
+  it("rejects a card without a back", () => {
+    const deck = { cards: [{ front: "f" }] };
+    expect(flashcardsSchema.safeParse(deck).success).toBe(false);
+  });
+});
+
+describe("quizSchema", () => {
+  it("accepts a quiz with all three question types", () => {
+    expect(quizSchema.safeParse(validQuiz).success).toBe(true);
+  });
+
+  it("rejects an mcq answerIndex outside the options range", () => {
+    const bad = {
+      ...validQuiz,
+      questions: [{ ...validQuiz.questions[0], answerIndex: 5 }],
+    };
+    expect(quizSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("rejects an mcq with fewer than two options", () => {
+    const bad = {
+      ...validQuiz,
+      questions: [{ ...validQuiz.questions[0], options: ["only one"] }],
+    };
+    expect(quizSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("rejects an unknown question type", () => {
+    const bad = {
+      ...validQuiz,
+      questions: [{ ...validQuiz.questions[0], type: "essay" }],
+    };
+    expect(quizSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("rejects a fill question with no accepted answers", () => {
+    const bad = {
+      ...validQuiz,
+      questions: [{ ...validQuiz.questions[2], acceptedAnswers: [] }],
+    };
+    expect(quizSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("defaults omitted explanation and topic to empty strings", () => {
+    const minimal = {
+      title: "T",
+      questions: [{ type: "true_false", prompt: "2 + 2 = 4", answer: true }],
+    };
+    const result = quizSchema.safeParse(minimal);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.questions[0].explanation).toBe("");
+      expect(result.data.questions[0].topic).toBe("");
+    }
+  });
+
+  it("strips extra keys the model adds", () => {
+    const extra = {
+      ...validQuiz,
+      questions: [{ ...validQuiz.questions[0], confidence: 0.9 }],
+    };
+    const result = quizSchema.safeParse(extra);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect("confidence" in result.data.questions[0]).toBe(false);
+    }
+  });
+});
