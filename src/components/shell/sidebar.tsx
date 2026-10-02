@@ -19,6 +19,8 @@ import {
 } from "@phosphor-icons/react/dist/ssr";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { activeNavHref } from "@/lib/nav";
+
 type NavIcon = ComponentType<{
   size?: number;
   weight?: "light" | "fill";
@@ -96,22 +98,16 @@ function resetWidth() {
   window.dispatchEvent(new Event(WIDTH_EVENT));
 }
 
-function isActive(pathname: string, href: string): boolean {
-  if (href === "/") return pathname === "/";
-  // /review must not swallow /review/flashcards
-  return pathname === href || pathname.startsWith(`${href}/`);
-}
-
 function NavGroup({
   label,
   items,
   labelPrefix,
-  pathname,
+  activeHref,
 }: {
   label: string;
   items: NavItem[];
   labelPrefix: string;
-  pathname: string;
+  activeHref: string | null;
 }) {
   const t = useTranslations("nav");
   return (
@@ -120,7 +116,7 @@ function NavGroup({
         {label}
       </div>
       {items.map(({ href, labelKey, Icon }) => {
-        const active = isActive(pathname, href);
+        const active = href === activeHref;
         return (
           <Link
             key={`${labelPrefix}-${href}`}
@@ -185,6 +181,7 @@ export default function Sidebar({
   const tShell = useTranslations("shell");
   const tCommon = useTranslations("common");
   const pathname = usePathname();
+  const activeHref = activeNavHref(pathname, [...STUDY_ITEMS, ...TRACKING_ITEMS].map((i) => i.href));
   const initials = name
     .split(" ")
     .map((w) => w[0])
@@ -278,13 +275,13 @@ export default function Sidebar({
           label={t("groupStudy")}
           items={STUDY_ITEMS}
           labelPrefix="study"
-          pathname={pathname}
+          activeHref={activeHref}
         />
         <NavGroup
           label={t("groupTracking")}
           items={TRACKING_ITEMS}
           labelPrefix="tracking"
-          pathname={pathname}
+          activeHref={activeHref}
         />
       </nav>
 
