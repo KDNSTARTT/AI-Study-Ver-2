@@ -3,15 +3,25 @@
 import { revalidatePath } from "next/cache";
 
 import { chatJSON } from "@/lib/ai/chat";
-import { buildAnalysisMessages, prepareAnalysisInput } from "@/lib/ai/prompts";
-import { analysisSchema } from "@/lib/ai/schemas";
+import { buildAnalysisMessages, buildLessonMessages, prepareAnalysisInput } from "@/lib/ai/prompts";
+import { analysisSchema, lessonSchema } from "@/lib/ai/schemas";
 import { getDataProvider } from "@/lib/data-provider";
-import { mockCannedAnalysis } from "@/lib/mock/data";
+import { mockCannedAnalysis, mockCannedLesson } from "@/lib/mock/data";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 export type AnalyzeActionError = "noText" | "aiFailed" | "unknown";
 
 export type AnalyzeActionResult = { ok: true } | { ok: false; error: AnalyzeActionError };
+
+export type GenerateLessonActionError =
+  | "noAnalysis"
+  | "needsOverwriteConfirm"
+  | "aiFailed"
+  | "unknown";
+
+export type GenerateLessonActionResult =
+  | { ok: true; lessonId: string }
+  | { ok: false; error: GenerateLessonActionError };
 
 /** Error message cap for materials.error_message (keeps rows and chips readable). */
 const MAX_ERROR_MESSAGE = 300;
@@ -70,4 +80,69 @@ export async function analyzeMaterialAction(materialId: string): Promise<Analyze
 
   refresh();
   return { ok: true };
+}
+
+/**
+ * Generates (or regenerates) the single lesson of one material from its
+ * analysis: analysis read -> gateway -> provider create/update. Regeneration
+ * of an already-edited lesson (source "ai_edited") is refused unless the
+ * caller passes overwriteEdited, which the client sets only after the
+ * explicit confirm-then-overwrite dialog. Blocking; mock mode returns canned
+ * content after a short delay.
+ */
+export async function generateLessonAction(
+  materialId: string,
+  options?: { overwriteEdited?: boolean },
+): Promise<GenerateLessonActionResult> {
+  const id = String(materialId ?? "").trim();
+  if (!id) return { ok: false, error: "unknown" };
+
+  const provider = getDataProvider();
+  const input = await provider.getMaterialAnalysisInput(id).catch(() => null);
+  if (!input) return { ok: false, error: "unknown" };
+
+  const refresh = (lessonId: string) => {
+    revalidatePath("/lessons");
+    revalidatePath(`/lessons/${lessonId}`);
+    revalidatePath(`/courses/${input.courseId}`);
+  };
+
+  const analyses = await provider.getMaterialAnalyses(input.courseId).catch(() => []);
+  const analysis = analyses.find((item) => item.materialId === id);
+  if (!analysis) return { ok: false, error: "noAnalysis" };
+
+  const existing = await provider.getLessonForMaterial(id).catch(() => null);
+  if (existing?.source === "ai_edited" && !options?.overwriteEdited) {
+    return { ok: false, error: "needsOverwriteConfirm" };
+  }
+
+  let lesson;
+  try {
+    if (isSupabaseConfigured()) {
+      const { system, user } = buildLessonMessages(analysis);
+      lesson = await chatJSON({ system, user, schema: lessonSchema });
+    } else {
+      // Mock mode: canned content after a short delay so the flow stays walkable.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      lesson = mockCannedLesson(input.name);
+    }
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      MAX_ERROR_MESSAGE,
+    );
+    console.error(`[generateLessonAction] AI call failed for material ${id}: ${message}`);
+    return { ok: false, error: "aiFailed" };
+  }
+
+  let lessonId: string;
+  if (existing) {
+    await provider.updateLesson(existing.id, lesson, "ai");
+    lessonId = existing.id;
+  } else {
+    lessonId = (await provider.createLesson(id, lesson)).id;
+  }
+
+  refresh(lessonId);
+  return { ok: true, lessonId };
 }

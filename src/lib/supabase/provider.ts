@@ -5,7 +5,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
-import type { AnalysisResult } from "../ai/schemas";
+import type { AnalysisResult, LessonResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
@@ -315,6 +315,79 @@ export function createSupabaseDataProvider(): DataProvider {
         flashcardCount: rows<{ id: string }>(cardData).length,
         quizId: (maybeOne(quizData) as { id: string } | null)?.id,
       });
+    },
+
+    async getLessonForMaterial(materialId: string): Promise<Lesson | null> {
+      const supabase = await db();
+      const lessonRows = rows<LessonRow>(
+        await supabase
+          .from("lessons")
+          .select("*")
+          .eq("material_id", materialId)
+          .order("created_at")
+          .limit(1),
+      );
+      const lessonRow = lessonRows[0];
+      if (!lessonRow) return null;
+
+      const [cardData, quizData] = await Promise.all([
+        supabase.from("flashcards").select("id").eq("lesson_id", lessonRow.id),
+        supabase.from("quizzes").select("id").eq("lesson_id", lessonRow.id).maybeSingle(),
+      ]);
+      return toLesson(lessonRow, {
+        flashcardCount: rows<{ id: string }>(cardData).length,
+        quizId: (maybeOne(quizData) as { id: string } | null)?.id,
+      });
+    },
+
+    async createLesson(materialId: string, lesson: LessonResult): Promise<Lesson> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const materialRow = maybeOne(
+        await supabase.from("materials").select("course_id").eq("id", materialId).maybeSingle(),
+      ) as { course_id: string } | null;
+      if (!materialRow) throw new Error(`Material not found: ${materialId}`);
+
+      const row = maybeOne(
+        await supabase
+          .from("lessons")
+          .insert({
+            user_id: userId,
+            course_id: materialRow.course_id,
+            material_id: materialId,
+            title: lesson.title,
+            summary: lesson.summary,
+            estimated_minutes: lesson.estimatedMinutes,
+            sections: lesson.sections,
+            source: "ai",
+          })
+          .select("*")
+          .maybeSingle(),
+      ) as LessonRow | null;
+      if (!row) throw new Error("createLesson failed");
+      return toLesson(row, { flashcardCount: 0 });
+    },
+
+    async updateLesson(
+      lessonId: string,
+      lesson: LessonResult,
+      source: "ai" | "ai_edited",
+    ): Promise<void> {
+      const supabase = await db();
+      maybeOne(
+        await supabase
+          .from("lessons")
+          .update({
+            title: lesson.title,
+            summary: lesson.summary,
+            estimated_minutes: lesson.estimatedMinutes,
+            sections: lesson.sections,
+            source,
+          })
+          .eq("id", lessonId)
+          .select("id")
+          .maybeSingle(),
+      );
     },
 
     async getDueFlashcards(courseId?: string): Promise<Flashcard[]> {

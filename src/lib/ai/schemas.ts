@@ -19,19 +19,17 @@ export type AnalysisResult = z.infer<typeof analysisSchema>;
 
 // ---------- lesson (lessons.sections) ----------
 
+export const lessonSectionSchema = z.object({
+  heading: z.string().min(1),
+  paragraphs: z.array(z.string().min(1)).min(1),
+  keyPoints: z.array(z.string().min(1)).min(1),
+});
+
 export const lessonSchema = z.object({
   title: z.string().min(1),
   summary: z.string().min(1),
   estimatedMinutes: z.number().int().positive(),
-  sections: z
-    .array(
-      z.object({
-        heading: z.string().min(1),
-        paragraphs: z.array(z.string().min(1)).min(1),
-        keyPoints: z.array(z.string().min(1)).min(1),
-      }),
-    )
-    .min(1),
+  sections: z.array(lessonSectionSchema).min(1),
 });
 
 export type LessonResult = z.infer<typeof lessonSchema>;

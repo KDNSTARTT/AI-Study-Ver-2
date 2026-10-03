@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAnalysisMessages, prepareAnalysisInput } from "./prompts";
+import { buildAnalysisMessages, buildLessonMessages, prepareAnalysisInput } from "./prompts";
 
 describe("prepareAnalysisInput", () => {
   it("trims surrounding whitespace", () => {
@@ -38,5 +38,31 @@ describe("buildAnalysisMessages", () => {
     const { user } = buildAnalysisMessages("Nội dung tài liệu.");
     expect(user.startsWith("Material text:")).toBe(true);
     expect(user).toContain("Nội dung tài liệu.");
+  });
+});
+
+describe("buildLessonMessages", () => {
+  const analysis = {
+    summary: "Chuỗi số hội tụ và tiêu chuẩn so sánh.",
+    topics: ["Chuỗi số"],
+    keyConcepts: ["Tiêu chuẩn so sánh"],
+    keywords: ["chuỗi"],
+    reviewQuestions: ["Khi nào chuỗi hội tụ?"],
+  };
+
+  it("system prompt fixes the lesson JSON shape and the language rule", () => {
+    const { system } = buildLessonMessages(analysis);
+    expect(system).toContain("title");
+    expect(system).toContain("estimatedMinutes");
+    expect(system).toContain("sections");
+    expect(system).toContain("keyPoints");
+    expect(system).toMatch(/same language/i);
+    expect(system).toMatch(/analysis/i);
+  });
+
+  it("user message carries the analysis content as JSON", () => {
+    const { user } = buildLessonMessages(analysis);
+    expect(user).toContain("Chuỗi số hội tụ và tiêu chuẩn so sánh.");
+    expect(user).toContain("reviewQuestions");
   });
 });

@@ -3,7 +3,7 @@
 // prototype always shows fresh deadlines. Nothing here persists.
 
 import type { DataProvider } from "../data-provider";
-import type { AnalysisResult } from "../ai/schemas";
+import type { AnalysisResult, LessonResult } from "../ai/schemas";
 import type {
   Course,
   DashboardData,
@@ -159,6 +159,40 @@ export function mockCannedAnalysis(name: string): AnalysisResult {
       "Nêu khái niệm chính mà tài liệu giới thiệu?",
       "Cho một ví dụ áp dụng nội dung của tài liệu.",
       "Điểm nào dễ nhầm nhất trong tài liệu?",
+    ],
+  };
+}
+
+/** Canned lesson the mock "AI" builds from a material name, Vietnamese. */
+export function mockCannedLesson(name: string): LessonResult {
+  return {
+    title: `Bài học: ${name.slice(0, 40)}`,
+    summary: "Bài học (mẫu) được tạo từ phân tích tài liệu, gồm các mục chính kèm ý cần nhớ.",
+    estimatedMinutes: 25,
+    sections: [
+      {
+        heading: "Khái niệm nền tảng",
+        paragraphs: [
+          "Mục này tóm lược các khái niệm cốt lõi mà tài liệu giới thiệu, kèm định nghĩa ngắn gọn dễ nhớ.",
+          "Hãy đọc kỹ từng định nghĩa và đối chiếu với ví dụ ở mục sau.",
+        ],
+        keyPoints: ["Nắm định nghĩa trước khi làm bài", "Ghi chú lại bằng từ ngữ của bạn"],
+      },
+      {
+        heading: "Ví dụ và cách áp dụng",
+        paragraphs: [
+          "Ví dụ minh họa cách áp dụng khái niệm vào bài tập điển hình của môn học.",
+          "Làm lại ví dụ bằng tay để nhớ các bước biến đổi.",
+        ],
+        keyPoints: ["Làm lại ví dụ bằng tay", "Chú ý các bước biến đổi"],
+      },
+      {
+        heading: "Điểm cần nhớ khi thi",
+        paragraphs: [
+          "Tổng hợp các lỗi thường gặp và điểm hay ra đề dựa trên nội dung tài liệu.",
+        ],
+        keyPoints: ["Ôn lại các ý chính trước khi thi", "Tránh lỗi thường gặp đã nêu"],
+      },
     ],
   };
 }
@@ -902,6 +936,7 @@ function courseName(courseId: string): string {
 
 let userCourseCount = 0;
 let userMaterialCount = 0;
+let userLessonCount = 0;
 
 const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-calc2": 42,
@@ -1106,6 +1141,43 @@ export const mockDataProvider: DataProvider = {
     const lesson = lessons.find((l) => l.id === id);
     if (!lesson) throw new Error(`Lesson not found: ${id}`);
     return lesson;
+  },
+
+  async getLessonForMaterial(materialId: string): Promise<Lesson | null> {
+    return lessons.find((l) => l.materialId === materialId) ?? null;
+  },
+
+  async createLesson(materialId: string, lesson: LessonResult): Promise<Lesson> {
+    const material = materials.find((m) => m.id === materialId);
+    if (!material) throw new Error(`Material not found: ${materialId}`);
+    const created: Lesson = {
+      id: `lesson-user-${++userLessonCount}`,
+      courseId: material.courseId,
+      materialId,
+      title: lesson.title,
+      summary: lesson.summary,
+      estimatedMinutes: lesson.estimatedMinutes,
+      sections: lesson.sections,
+      flashcardCount: 0,
+      source: "ai",
+      createdAt: new Date().toISOString(),
+    };
+    lessons.unshift(created);
+    return created;
+  },
+
+  async updateLesson(
+    lessonId: string,
+    lesson: LessonResult,
+    source: "ai" | "ai_edited",
+  ): Promise<void> {
+    const existing = lessons.find((l) => l.id === lessonId);
+    if (!existing) throw new Error(`Lesson not found: ${lessonId}`);
+    existing.title = lesson.title;
+    existing.summary = lesson.summary;
+    existing.estimatedMinutes = lesson.estimatedMinutes;
+    existing.sections = lesson.sections;
+    existing.source = source;
   },
 
   async getDueFlashcards(courseId?: string) {

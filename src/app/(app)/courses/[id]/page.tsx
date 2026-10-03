@@ -216,6 +216,7 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
                     material={material}
                     lessonHref={lesson && material.status === "analyzed" ? `/lessons/${lesson.id}` : undefined}
                     analysis={analysesByMaterial[material.id]}
+                    canGenerateLesson={material.status === "analyzed" && !lesson}
                   />
                 );
               })}

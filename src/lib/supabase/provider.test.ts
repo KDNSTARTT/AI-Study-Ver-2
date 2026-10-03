@@ -1148,3 +1148,88 @@ describe("createSupabaseDataProvider — material analysis", () => {
     expect(await provider.getMaterialAnalysisInput("missing")).toBeNull();
   });
 });
+
+describe("createSupabaseDataProvider — lesson writes", () => {
+  const materialRow = (overrides: Row): Row => ({
+    id: "m1",
+    user_id: "u1",
+    course_id: "c1",
+    name: "Giáo trình chương 1",
+    type: "pdf",
+    status: "analyzed",
+    storage_path: null,
+    raw_text: "Nội dung",
+    pages: 10,
+    word_count: null,
+    error_message: null,
+    uploaded_at: "2025-01-02T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const lessonRow = (overrides: Row): Row => ({
+    id: "l1",
+    user_id: "u1",
+    course_id: "c1",
+    material_id: "m1",
+    title: "Tiêu đề cũ",
+    summary: "Tóm tắt cũ",
+    estimated_minutes: 20,
+    sections: [{ heading: "H", paragraphs: ["P"], keyPoints: ["K"] }],
+    source: "ai",
+    created_at: "2025-01-02T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const lessonResult = {
+    title: "Chuỗi số",
+    summary: "Bài học về chuỗi số.",
+    estimatedMinutes: 30,
+    sections: [{ heading: "Khái niệm", paragraphs: ["Định nghĩa chuỗi."], keyPoints: ["Hội tụ"] }],
+  };
+
+  it("createLesson inserts an ai lesson under the material's course and returns it", async () => {
+    setTables({ profiles: [profileRow], materials: [materialRow({})], lessons: [] });
+    const provider = createSupabaseDataProvider();
+
+    const lesson = await provider.createLesson("m1", lessonResult);
+
+    const inserted = rowAt("lessons", 0);
+    expect(inserted.user_id).toBe("u1");
+    expect(inserted.course_id).toBe("c1");
+    expect(inserted.material_id).toBe("m1");
+    expect(inserted.source).toBe("ai");
+    expect(inserted.title).toBe("Chuỗi số");
+    expect(inserted.estimated_minutes).toBe(30);
+    expect(lesson.flashcardCount).toBe(0);
+    expect(lesson.quizId).toBeUndefined();
+  });
+
+  it("updateLesson rewrites the content and sets the given source", async () => {
+    setTables({ profiles: [profileRow], materials: [materialRow({})], lessons: [lessonRow({})] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.updateLesson("l1", lessonResult, "ai_edited");
+
+    const row = rowAt("lessons", 0);
+    expect(row.title).toBe("Chuỗi số");
+    expect(row.summary).toBe("Bài học về chuỗi số.");
+    expect(row.estimated_minutes).toBe(30);
+    expect(row.source).toBe("ai_edited");
+  });
+
+  it("getLessonForMaterial returns the lesson with its extras, or null", async () => {
+    setTables({
+      profiles: [profileRow],
+      materials: [materialRow({})],
+      lessons: [lessonRow({})],
+      flashcards: [{ id: "f1", lesson_id: "l1" }],
+      quizzes: [{ id: "q1", lesson_id: "l1" }],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const lesson = await provider.getLessonForMaterial("m1");
+    expect(lesson).toMatchObject({ id: "l1", materialId: "m1", flashcardCount: 1, quizId: "q1" });
+
+    expect(await provider.getLessonForMaterial("missing")).toBeNull();
+  });
+});

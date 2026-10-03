@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
   ArrowRight,
+  BookOpenText,
   CaretDown,
   CaretUp,
   ClipboardText,
@@ -14,10 +15,11 @@ import {
   SpinnerGap,
   WarningCircle,
 } from "@phosphor-icons/react/dist/ssr";
+import { useRouter } from "next/navigation";
 import type { ComponentType } from "react";
 import { Fragment, useState, useTransition } from "react";
 
-import { analyzeMaterialAction } from "@/lib/actions/ai";
+import { analyzeMaterialAction, generateLessonAction } from "@/lib/actions/ai";
 import { daysUntil } from "@/lib/dates";
 import type { Material, MaterialAnalysis } from "@/lib/types";
 
@@ -64,16 +66,21 @@ export default function MaterialRow({
   courseName,
   lessonHref,
   analysis,
+  canGenerateLesson,
 }: {
   material: Material;
   courseName?: string;
   lessonHref?: string;
   analysis?: MaterialAnalysis | null;
+  /** analyzed material without a lesson yet: shows the Generate lesson entry */
+  canGenerateLesson?: boolean;
 }) {
   const t = useTranslations("materials");
+  const router = useRouter();
   const Icon = TYPE_ICON[material.type];
 
   const [pending, startTransition] = useTransition();
+  const [creating, startCreating] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
 
@@ -89,6 +96,21 @@ export default function MaterialRow({
         return;
       }
       setExpanded(true);
+    });
+  }
+
+  function runGenerateLesson() {
+    if (creating) return;
+    setActionError(null);
+    startCreating(async () => {
+      const result = await generateLessonAction(material.id);
+      if (!result.ok) {
+        setActionError(
+          t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "failed"),
+        );
+        return;
+      }
+      router.push(`/lessons/${result.lessonId}`);
     });
   }
 
@@ -142,6 +164,21 @@ export default function MaterialRow({
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1.5">
           <div className="flex items-center gap-2">
+            {canGenerateLesson && material.status === "analyzed" && (
+              <button
+                type="button"
+                className={`${ANALYZE_BUTTON} ${ANALYZE_FIRST}`}
+                disabled={creating || pending}
+                onClick={runGenerateLesson}
+              >
+                {creating ? (
+                  <SpinnerGap size={14} className="animate-spin" aria-hidden />
+                ) : (
+                  <BookOpenText size={14} weight="fill" aria-hidden />
+                )}
+                {creating ? t("creating") : t("createLesson")}
+              </button>
+            )}
             {showAnalyze && (
               <button
                 type="button"

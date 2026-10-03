@@ -156,7 +156,10 @@
     "analysisKeywords": "Từ khóa",
     "analysisReviewQuestions": "Câu hỏi tự ôn",
     "analyzeNoText": "Tài liệu chưa có nội dung để phân tích.",
-    "aiFailed": "AI phân tích thất bại, xem chi tiết ở trạng thái tài liệu."
+    "aiFailed": "AI phân tích thất bại, xem chi tiết ở trạng thái tài liệu.",
+    "createLesson": "Tạo bài học",
+    "creating": "Đang tạo",
+    "noAnalysis": "Tài liệu cần được phân tích trước khi tạo bài học."
   },
   "lessons": {
     "title": "Bài học",
@@ -170,7 +173,23 @@
     "cardCount": "{count} thẻ",
     "studyCta": "Ôn flashcards",
     "quizCta": "Làm quiz",
-    "aiEditHint": "Nội dung do AI tạo, bạn có thể chỉnh sửa."
+    "aiEditHint": "Nội dung do AI tạo, bạn có thể chỉnh sửa.",
+    "edit": "Chỉnh sửa",
+    "heading": "Tiêu đề mục",
+    "paragraphs": "Nội dung",
+    "cancel": "Hủy",
+    "save": "Lưu thay đổi",
+    "saving": "Đang lưu",
+    "editInvalid": "Mỗi mục cần tiêu đề, ít nhất một đoạn và một ý chính.",
+    "actionFailed": "Không lưu được thay đổi, vui lòng thử lại.",
+    "regenerate": "Tạo lại bằng AI",
+    "generating": "Đang tạo lại",
+    "regenerateConfirmTitle": "Tạo lại bài học?",
+    "regenerateConfirmBody": "Nội dung hiện tại sẽ được thay bằng phiên bản AI mới.",
+    "overwriteConfirmTitle": "Bài học đã có chỉnh sửa của bạn",
+    "overwriteConfirmBody": "Tạo lại sẽ thay thế toàn bộ chỉnh sửa của bạn bằng nội dung AI mới. Tiếp tục?",
+    "overwrite": "Vẫn tạo lại",
+    "aiFailed": "AI tạo bài học thất bại, vui lòng thử lại."
   },
   "flashcards": {
     "title": "Flashcards đến hạn",

@@ -156,7 +156,10 @@
     "analysisKeywords": "Keywords",
     "analysisReviewQuestions": "Review questions",
     "analyzeNoText": "This material has no extracted text to analyze.",
-    "aiFailed": "AI analysis failed, see the material status for details."
+    "aiFailed": "AI analysis failed, see the material status for details.",
+    "createLesson": "Generate lesson",
+    "creating": "Generating",
+    "noAnalysis": "This material must be analyzed before generating a lesson."
   },
   "lessons": {
     "title": "Lessons",
@@ -170,7 +173,23 @@
     "cardCount": "{count, plural, one {# card} other {# cards}}",
     "studyCta": "Review flashcards",
     "quizCta": "Take the quiz",
-    "aiEditHint": "AI generated content, you can edit it."
+    "aiEditHint": "AI generated content, you can edit it.",
+    "edit": "Edit",
+    "heading": "Section heading",
+    "paragraphs": "Content",
+    "cancel": "Cancel",
+    "save": "Save changes",
+    "saving": "Saving",
+    "editInvalid": "Each section needs a heading, at least one paragraph and one key point.",
+    "actionFailed": "Could not save the changes, please try again.",
+    "regenerate": "Regenerate with AI",
+    "generating": "Regenerating",
+    "regenerateConfirmTitle": "Regenerate this lesson?",
+    "regenerateConfirmBody": "The current content will be replaced by a new AI version.",
+    "overwriteConfirmTitle": "This lesson has your edits",
+    "overwriteConfirmBody": "Regenerating replaces all your edits with new AI content. Continue?",
+    "overwrite": "Regenerate anyway",
+    "aiFailed": "AI lesson generation failed, please try again."
   },
   "flashcards": {
     "title": "Due flashcards",

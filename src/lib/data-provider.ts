@@ -14,7 +14,7 @@ import type {
   StudyPlanEntry,
   Task,
 } from "./types";
-import type { AnalysisResult } from "./ai/schemas";
+import type { AnalysisResult, LessonResult } from "./ai/schemas";
 import { mockDataProvider } from "./mock/data";
 import { createSupabaseDataProvider } from "./supabase/provider";
 import { isSupabaseConfigured } from "./supabase/config";
@@ -77,6 +77,15 @@ export interface DataProvider {
     errorMessage?: string,
   ): Promise<void>;
   getLesson(id: string): Promise<Lesson>;
+  /** one lesson per material; null when the material has no lesson yet */
+  getLessonForMaterial(materialId: string): Promise<Lesson | null>;
+  /** inserts an AI-generated lesson under the material's course (source "ai") and returns it */
+  createLesson(materialId: string, lesson: LessonResult): Promise<Lesson>;
+  /**
+   * Rewrites the lesson content (AI regenerate -> source "ai", user edit ->
+   * source "ai_edited"); one row-level source, no per-section overrides.
+   */
+  updateLesson(lessonId: string, lesson: LessonResult, source: "ai" | "ai_edited"): Promise<void>;
   getDueFlashcards(courseId?: string): Promise<Flashcard[]>;
   /** mock mutation: advances the in-memory SRS state of one card (lost on server restart) */
   rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;

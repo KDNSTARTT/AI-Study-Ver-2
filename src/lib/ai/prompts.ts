@@ -3,6 +3,7 @@
 // meta rules (JSON shape, repair behavior) live in src/lib/ai/chat.ts.
 
 import { sampleText } from "./chat";
+import type { AnalysisResult } from "./schemas";
 
 /** Normalizes raw extracted text into the analysis input: trimmed and capped at the 24k sampled budget. */
 export function prepareAnalysisInput(rawText: string): string {
@@ -23,5 +24,25 @@ export function buildAnalysisMessages(materialText: string): { system: string; u
       "The material text may be a partial excerpt of a larger document; analyze only what is given and keep every array non-empty.",
     ].join("\n"),
     user: `Material text:\n\n${materialText}`,
+  };
+}
+
+/** The lesson is generated from the analysis result, not the raw text (plan decision). */
+export function buildLessonMessages(analysis: AnalysisResult): { system: string; user: string } {
+  return {
+    system: [
+      "You turn a course-material analysis into a study lesson for university students and reply with a single JSON object and nothing else.",
+      "The JSON object has exactly these keys:",
+      '- "title": short lesson title.',
+      '- "summary": string with 1-3 sentences describing what the lesson covers.',
+      '- "estimatedMinutes": integer, a realistic reading time between 10 and 90.',
+      '- "sections": array of 4-8 lesson sections, each a JSON object with:',
+      '  - "heading": short section title,',
+      '  - "paragraphs": array of 2-4 explanation paragraphs,',
+      '  - "keyPoints": array of 2-5 short takeaways to remember.',
+      "Base the lesson only on the provided analysis; do not invent topics it does not mention.",
+      "Write every value in the same language as the analysis content.",
+    ].join("\n"),
+    user: `Analysis of the material:\n\n${JSON.stringify(analysis, null, 2)}`,
   };
 }

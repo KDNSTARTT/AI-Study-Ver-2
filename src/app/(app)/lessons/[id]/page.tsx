@@ -3,7 +3,7 @@ import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import LessonSections from "@/components/lessons/lesson-sections";
+import LessonBody from "@/components/lessons/lesson-body";
 import { getDataProvider } from "@/lib/data-provider";
 import type { ContentSource, Lesson } from "@/lib/types";
 
@@ -88,7 +88,7 @@ export default async function LessonPage({ params }: { params: Promise<{ id: str
         </div>
       </header>
 
-      <LessonSections sections={lesson.sections} />
+      <LessonBody lesson={lesson} />
     </div>
   );
 }
