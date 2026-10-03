@@ -68,7 +68,8 @@ export default async function AccuracyTrendChart({
           strokeLinejoin="round"
         />
         {points.map((p, i) => (
-          <g key={p.label}>
+          // label is MM-DD, so several same-day attempts share it — index keeps the key unique
+          <g key={`${p.label}-${i}`}>
             <circle
               cx={p.x}
               cy={p.y}

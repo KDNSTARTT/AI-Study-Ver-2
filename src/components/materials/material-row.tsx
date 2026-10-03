@@ -239,8 +239,8 @@ export default function MaterialRow({
             <div>
               <div className={SECTION_LABEL}>{t("analysisTopics")}</div>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {analysis.topics.map((topic) => (
-                  <span key={topic} className={CHIP}>
+                {analysis.topics.map((topic, i) => (
+                  <span key={`${topic}-${i}`} className={CHIP}>
                     {topic}
                   </span>
                 ))}
@@ -249,8 +249,8 @@ export default function MaterialRow({
             <div>
               <div className={SECTION_LABEL}>{t("analysisKeywords")}</div>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {analysis.keywords.map((keyword) => (
-                  <span key={keyword} className={CHIP}>
+                {analysis.keywords.map((keyword, i) => (
+                  <span key={`${keyword}-${i}`} className={CHIP}>
                     {keyword}
                   </span>
                 ))}
@@ -260,16 +260,16 @@ export default function MaterialRow({
           <div>
             <div className={SECTION_LABEL}>{t("analysisKeyConcepts")}</div>
             <ul className="text-ink-2 mt-1.5 flex list-disc flex-col gap-1 pl-5 text-[13px] font-semibold">
-              {analysis.keyConcepts.map((concept) => (
-                <li key={concept}>{concept}</li>
+              {analysis.keyConcepts.map((concept, i) => (
+                <li key={`${concept}-${i}`}>{concept}</li>
               ))}
             </ul>
           </div>
           <div>
             <div className={SECTION_LABEL}>{t("analysisReviewQuestions")}</div>
             <ol className="text-ink-2 mt-1.5 flex list-decimal flex-col gap-1 pl-5 text-[13px] font-semibold">
-              {analysis.reviewQuestions.map((question) => (
-                <li key={question}>{question}</li>
+              {analysis.reviewQuestions.map((question, i) => (
+                <li key={`${question}-${i}`}>{question}</li>
               ))}
             </ol>
           </div>
