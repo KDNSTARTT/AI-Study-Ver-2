@@ -274,7 +274,10 @@
     "topicLabel": "Chủ đề",
     "actionFailed": "Không lưu được thay đổi, vui lòng thử lại.",
     "aiFailed": "AI tạo quiz thất bại, vui lòng thử lại.",
-    "noAnalysis": "Bài học chưa có phân tích tài liệu để tạo quiz."
+    "noAnalysis": "Bài học chưa có phân tích tài liệu để tạo quiz.",
+    "title": "Bài kiểm tra",
+    "submitting": "Đang nộp",
+    "submitFailed": "Không nộp được bài, vui lòng thử lại."
   },
   "review": {
     "title": "Ôn tập",
@@ -385,6 +388,7 @@
     "errOauth": "Không hoàn tất đăng nhập Google. Thử lại.",
     "checkEmailTitle": "Kiểm tra email của bạn",
     "checkEmailBody": "Chúng tôi đã gửi liên kết xác nhận đến {email}. Bấm liên kết để kích hoạt tài khoản, rồi đăng nhập lại.",
-    "footerHint": "Dữ liệu học tập của bạn được bảo vệ trong không gian riêng."
+    "footerHint": "Dữ liệu học tập của bạn được bảo vệ trong không gian riêng.",
+    "toSignIn": "Đăng nhập lại"
   }
 }

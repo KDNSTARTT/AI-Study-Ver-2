@@ -274,7 +274,10 @@
     "topicLabel": "Topic",
     "actionFailed": "Could not save the changes, please try again.",
     "aiFailed": "AI quiz generation failed, please try again.",
-    "noAnalysis": "This lesson has no material analysis to generate a quiz from."
+    "noAnalysis": "This lesson has no material analysis to generate a quiz from.",
+    "title": "Quiz",
+    "submitting": "Submitting",
+    "submitFailed": "Could not submit the quiz, please try again."
   },
   "review": {
     "title": "Review",
@@ -385,6 +388,7 @@
     "errOauth": "Could not complete Google sign-in. Try again.",
     "checkEmailTitle": "Check your email",
     "checkEmailBody": "We sent a confirmation link to {email}. Open it to activate your account, then sign in again.",
-    "footerHint": "Your study data stays private to your account."
+    "footerHint": "Your study data stays private to your account.",
+    "toSignIn": "Sign in again"
   }
 }
