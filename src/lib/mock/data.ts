@@ -3,7 +3,7 @@
 // prototype always shows fresh deadlines. Nothing here persists.
 
 import type { DataProvider } from "../data-provider";
-import type { AnalysisResult, FlashcardsResult, LessonResult } from "../ai/schemas";
+import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import type {
   Course,
   DashboardData,
@@ -13,6 +13,7 @@ import type {
   Lesson,
   Material,
   MaterialAnalysis,
+  QuizAttempt,
   ProgressData,
   Quiz,
   ReviewSuggestion,
@@ -206,6 +207,45 @@ export function mockCannedFlashcards(lessonTitle: string): FlashcardsResult {
       { front: "Làm cách nào để nhớ ví dụ minh họa?", back: "Làm lại ví dụ bằng tay theo từng bước.", topic: "Ví dụ và cách áp dụng" },
       { front: "Điểm nào dễ nhầm khi thi?", back: "Bỏ qua các bước biến đổi trung gian.", topic: "Ví dụ và cách áp dụng" },
       { front: "Ôn gì ngay trước kỳ thi?", back: "Đọc lại các ý chính và tránh lỗi thường gặp.", topic: "Điểm cần nhớ khi thi" },
+    ],
+  };
+}
+
+/** Canned quiz the mock "AI" returns for a lesson, Vietnamese, ids assigned on write. */
+export function mockCannedQuiz(lessonTitle: string): QuizResult {
+  return {
+    title: `Kiểm tra: ${lessonTitle.slice(0, 36)}`,
+    questions: [
+      {
+        type: "mcq",
+        prompt: "Nội dung chính của bài học này là gì?",
+        options: ["Khái niệm nền tảng của chủ đề", "Lịch sử môn học", "Bài tập nâng cao", "Không có nội dung"],
+        answerIndex: 0,
+        explanation: "Bài học trình bày khái niệm nền tảng kèm ví dụ.",
+        topic: "Khái niệm nền tảng",
+      },
+      {
+        type: "true_false",
+        prompt: "Bài học có phần ví dụ minh họa cách áp dụng.",
+        answer: true,
+        explanation: "Mục ví dụ hướng dẫn làm lại bằng tay.",
+        topic: "Ví dụ và cách áp dụng",
+      },
+      {
+        type: "fill",
+        prompt: "Để nhớ ví dụ, nên làm lại ví dụ bằng ___",
+        acceptedAnswers: ["tay", "bằng tay", "tay của mình"],
+        explanation: "Làm lại bằng tay giúp nhớ các bước biến đổi.",
+        topic: "Ví dụ và cách áp dụng",
+      },
+      {
+        type: "mcq",
+        prompt: "Việc gì nên làm ngay trước kỳ thi?",
+        options: ["Học mới hoàn toàn", "Ôn lại ý chính và tránh lỗi thường gặp", "Bỏ qua ôn tập", "Chỉ làm bài tập lớn"],
+        answerIndex: 1,
+        explanation: "Ôn lại ý chính là cách chuẩn bị hiệu quả nhất.",
+        topic: "Điểm cần nhớ khi thi",
+      },
     ],
   };
 }
@@ -951,6 +991,7 @@ let userCourseCount = 0;
 let userMaterialCount = 0;
 let userLessonCount = 0;
 let userCardCount = 0;
+let userQuizCount = 0;
 
 const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-calc2": 42,
@@ -1276,6 +1317,57 @@ export const mockDataProvider: DataProvider = {
     const quiz = quizzes.find((q) => q.id === id);
     if (!quiz) throw new Error(`Quiz not found: ${id}`);
     return quiz;
+  },
+
+  async getQuizForLesson(lessonId: string): Promise<Quiz | null> {
+    return quizzes.find((q) => q.lessonId === lessonId) ?? null;
+  },
+
+  async createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz> {
+    const lesson = lessons.find((l) => l.id === lessonId);
+    if (!lesson) throw new Error(`Lesson not found: ${lessonId}`);
+    const created: Quiz = {
+      id: `quiz-user-${++userQuizCount}`,
+      courseId: lesson.courseId,
+      lessonId,
+      title: quiz.title,
+      questions: quiz.questions.map((question, index) => ({ ...question, id: `${lessonId}-q${index + 1}` })),
+      source: "ai",
+    };
+    quizzes.unshift(created);
+    return created;
+  },
+
+  async updateQuiz(
+    quizId: string,
+    questions: Quiz["questions"],
+    source: "ai" | "ai_edited",
+  ): Promise<void> {
+    const existing = quizzes.find((q) => q.id === quizId);
+    if (!existing) throw new Error(`Quiz not found: ${quizId}`);
+    existing.questions = questions;
+    existing.source = source;
+  },
+
+  async insertQuizAttempt(input: {
+    quizId: string;
+    courseId: string;
+    scorePct: number;
+    correctCount: number;
+    totalCount: number;
+    perQuestion: QuizAttempt["perQuestion"];
+  }): Promise<QuizAttempt> {
+    const attempt: QuizAttempt = {
+      id: `attempt-user-${++userQuizCount}`,
+      quizId: input.quizId,
+      courseId: input.courseId,
+      scorePct: input.scorePct,
+      correctCount: input.correctCount,
+      totalCount: input.totalCount,
+      perQuestion: input.perQuestion,
+      completedAt: new Date().toISOString(),
+    };
+    return attempt;
   },
 
   async getReviewSuggestions(): Promise<ReviewSuggestion[]> {

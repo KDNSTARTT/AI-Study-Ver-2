@@ -1,13 +1,11 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useState, useTransition } from "react";
 
 import QuestionCard from "@/components/quiz/question-card";
-import ResultSummary, {
-  isAnswerCorrect,
-  type QuizResultItem,
-} from "@/components/quiz/result-summary";
+import ResultSummary, { type QuizResultItem } from "@/components/quiz/result-summary";
+import { submitQuizAttemptAction } from "@/lib/actions/quiz";
 import type { Quiz } from "@/lib/types";
 
 export default function QuizRunner({ quiz }: { quiz: Quiz }) {
@@ -17,6 +15,8 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
     quiz.questions.map(() => null),
   );
   const [results, setResults] = useState<QuizResultItem[] | null>(null);
+  const [submitting, startSubmitting] = useTransition();
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const total = quiz.questions.length;
   const question = quiz.questions[index];
@@ -28,13 +28,23 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
   }
 
   function submit() {
-    setResults(
-      quiz.questions.map((q, i) => ({
-        question: q,
-        given: answers[i],
-        correct: isAnswerCorrect(q, answers[i]),
-      })),
-    );
+    if (submitting) return;
+    setSubmitError(null);
+    startSubmitting(async () => {
+      // the action scores server-side, records the append-only attempt and
+      // returns it; the summary renders from that recorded attempt
+      const result = await submitQuizAttemptAction(quiz.id, answers);
+      if (!result.ok) {
+        setSubmitError(t("submitFailed"));
+        return;
+      }
+      setResults(
+        result.attempt.perQuestion.flatMap((perQuestion) => {
+          const question = quiz.questions.find((q) => q.id === perQuestion.questionId);
+          return question ? [{ question, given: perQuestion.given, correct: perQuestion.correct }] : [];
+        }),
+      );
+    });
   }
 
   function retake() {
@@ -69,6 +79,10 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
 
       {question && <QuestionCard question={question} value={answers[index]} onChange={setAnswer} />}
 
+      {submitError && (
+        <div className="text-red text-[12.5px] font-bold">{submitError}</div>
+      )}
+
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -81,10 +95,10 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!answered}
+          disabled={!answered || submitting}
           onClick={() => (isLast ? submit() : setIndex((i) => Math.min(total - 1, i + 1)))}
         >
-          {isLast ? t("submit") : t("next")}
+          {isLast ? (submitting ? t("submitting") : t("submit")) : t("next")}
         </button>
       </div>
     </section>

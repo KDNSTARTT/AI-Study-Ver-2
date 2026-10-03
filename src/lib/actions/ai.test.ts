@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { analyzeMaterialAction, generateFlashcardsAction, generateLessonAction } from "./ai";
+import { analyzeMaterialAction, generateFlashcardsAction, generateLessonAction, generateQuizAction } from "./ai";
 
-const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis, getMaterialAnalyses, getLessonForMaterial, createLesson, updateLesson, getLesson, getLessonFlashcards, deleteAiFlashcardsByLesson, createFlashcards } = vi.hoisted(() => ({
+const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis, getMaterialAnalyses, getLessonForMaterial, createLesson, updateLesson, getLesson, getLessonFlashcards, deleteAiFlashcardsByLesson, createFlashcards, getQuizForLesson, createQuiz, updateQuiz } = vi.hoisted(() => ({
   chatJSON: vi.fn(),
   getMaterialAnalysisInput: vi.fn(),
   updateMaterialStatus: vi.fn(),
@@ -15,6 +15,9 @@ const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis
   getLessonFlashcards: vi.fn(),
   deleteAiFlashcardsByLesson: vi.fn(),
   createFlashcards: vi.fn(),
+  getQuizForLesson: vi.fn(),
+  createQuiz: vi.fn(),
+  updateQuiz: vi.fn(),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -32,6 +35,9 @@ vi.mock("@/lib/data-provider", () => ({
     getLessonFlashcards,
     deleteAiFlashcardsByLesson,
     createFlashcards,
+    getQuizForLesson,
+    createQuiz,
+    updateQuiz,
   }),
 }));
 
@@ -269,5 +275,90 @@ describe("generateFlashcardsAction", () => {
     const result = await generateFlashcardsAction("nope");
 
     expect(result).toEqual({ ok: false, error: "unknown" });
+  });
+});
+
+const QUIZ_RESULT = {
+  title: "Kiểm tra chuỗi số",
+  questions: [
+    { type: "mcq", prompt: "Q1?", options: ["a", "b"], answerIndex: 0, explanation: "e", topic: "t" },
+    { type: "true_false", prompt: "Q2?", answer: true, explanation: "e", topic: "t" },
+  ],
+};
+
+
+describe("generateQuizAction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getMaterialAnalysisInput.mockResolvedValue(INPUT);
+    getMaterialAnalyses.mockResolvedValue([ANALYSIS_ROW]);
+    getLessonForMaterial.mockResolvedValue(null);
+    createLesson.mockResolvedValue({ id: "lesson-9" });
+    updateLesson.mockResolvedValue(undefined);
+    getLesson.mockResolvedValue(lessonWithCourse());
+    getQuizForLesson.mockResolvedValue(null);
+    createQuiz.mockResolvedValue({ id: "quiz-9" });
+    updateQuiz.mockResolvedValue(undefined);
+  });
+
+  it("creates a quiz from the analysis via the gateway", async () => {
+    chatJSON.mockResolvedValue(QUIZ_RESULT);
+
+    const result = await generateQuizAction("lesson-1");
+
+    expect(result).toEqual({ ok: true, quizId: "quiz-9" });
+    expect(createQuiz).toHaveBeenCalledTimes(1);
+    // the raw AI result goes to the provider; ids are assigned there
+    const [lessonId, payload] = createQuiz.mock.calls[0];
+    expect(lessonId).toBe("lesson-1");
+    expect(payload.title).toBe("Kiểm tra chuỗi số");
+    expect(payload.questions).toHaveLength(2);
+  });
+
+  it("regenerates an unedited quiz in place with source ai", async () => {
+    chatJSON.mockResolvedValue(QUIZ_RESULT);
+    getQuizForLesson.mockResolvedValue({ id: "quiz-1", source: "ai", title: "Cũ", courseId: "c1", materialId: "m1", questions: [] });
+
+    const result = await generateQuizAction("lesson-1");
+
+    expect(result).toEqual({ ok: true, quizId: "quiz-1" });
+    expect(updateQuiz).toHaveBeenCalledTimes(1);
+    const [quizId, questions, source] = updateQuiz.mock.calls[0];
+    expect(quizId).toBe("quiz-1");
+    expect(source).toBe("ai");
+    expect(questions.every((q: { id: string }) => typeof q.id === "string" && q.id.length > 0)).toBe(true);
+  });
+
+  it("regenerates an edited quiz only with the explicit overwrite flag", async () => {
+    chatJSON.mockResolvedValue(QUIZ_RESULT);
+    getQuizForLesson.mockResolvedValue({ id: "quiz-1", source: "ai_edited", title: "Cũ", courseId: "c1", materialId: "m1", questions: [] });
+
+    const refused = await generateQuizAction("lesson-1");
+    expect(refused).toEqual({ ok: false, error: "needsOverwriteConfirm" });
+    expect(chatJSON).not.toHaveBeenCalled();
+
+    const allowed = await generateQuizAction("lesson-1", { overwriteEdited: true });
+    expect(allowed).toEqual({ ok: true, quizId: "quiz-1" });
+    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai");
+  });
+
+  it("refuses to generate when the material has no analysis", async () => {
+    getMaterialAnalyses.mockResolvedValue([]);
+
+    const result = await generateQuizAction("lesson-1");
+
+    expect(result).toEqual({ ok: false, error: "noAnalysis" });
+    expect(chatJSON).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old quiz untouched when the AI call fails", async () => {
+    chatJSON.mockRejectedValue(new Error("AI provider returned 500: boom"));
+    getQuizForLesson.mockResolvedValue({ id: "quiz-1", source: "ai", title: "Cũ", courseId: "c1", materialId: "m1", questions: [] });
+
+    const result = await generateQuizAction("lesson-1");
+
+    expect(result).toEqual({ ok: false, error: "aiFailed" });
+    expect(updateQuiz).not.toHaveBeenCalled();
+    expect(createQuiz).not.toHaveBeenCalled();
   });
 });

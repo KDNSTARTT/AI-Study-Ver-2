@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { createSupabaseDataProvider } from "./provider";
+import type { QuizResult } from "../ai/schemas";
+import type { QuizQuestion } from "../types";
 
 const state = vi.hoisted(() => ({
   client: undefined as unknown,
@@ -1363,5 +1365,111 @@ describe("createSupabaseDataProvider — flashcard writes", () => {
 
     const all = (state.tables as Record<string, Row[]>).flashcards;
     expect(all.map((c) => c.id)).toEqual(["f2", "f3", "f4"]);
+  });
+});
+
+describe("createSupabaseDataProvider — quiz writes", () => {
+  const lessonRow = (overrides: Row): Row => ({
+    id: "l1",
+    user_id: "u1",
+    course_id: "c1",
+    material_id: "m1",
+    title: "Chuỗi số",
+    summary: "Tóm tắt",
+    estimated_minutes: 25,
+    sections: [{ heading: "H", paragraphs: ["P"], keyPoints: ["K"] }],
+    source: "ai",
+    created_at: "2025-01-02T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const quizRow = (overrides: Row): Row => ({
+    id: "q1",
+    user_id: "u1",
+    course_id: "c1",
+    lesson_id: "l1",
+    title: "Quiz cũ",
+    questions: [{ id: "qa", type: "mcq", prompt: "P?", options: ["a", "b"], answerIndex: 0, explanation: "e", topic: "t" }],
+    source: "ai",
+    created_at: "2025-01-02T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const quizResult: QuizResult = {
+    title: "Kiểm tra chuỗi số",
+    questions: [
+      { type: "mcq", prompt: "Chuỗi hình học hội tụ khi nào?", options: ["|q| < 1", "q > 0"], answerIndex: 0, explanation: "Định nghĩa.", topic: "Chuỗi hình học" },
+      { type: "true_false", prompt: "Chuỗi p hội tụ với p > 1.", answer: true, explanation: "Tiêu chuẩn.", topic: "Tiêu chuẩn" },
+      { type: "fill", prompt: "1 + 1 = ___", acceptedAnswers: ["2"], explanation: "Cộng.", topic: "Cơ bản" },
+    ],
+  };
+
+  it("createQuiz assigns ids, inserts an ai quiz under the lesson's course and returns it", async () => {
+    setTables({ profiles: [profileRow], lessons: [lessonRow({})], quizzes: [] });
+    const provider = createSupabaseDataProvider();
+
+    const quiz = await provider.createQuiz("l1", quizResult);
+
+    const inserted = rowAt("quizzes", 0);
+    expect(inserted.user_id).toBe("u1");
+    expect(inserted.course_id).toBe("c1");
+    expect(inserted.lesson_id).toBe("l1");
+    expect(inserted.source).toBe("ai");
+    expect(inserted.title).toBe("Kiểm tra chuỗi số");
+    expect(quiz.questions).toHaveLength(3);
+    expect(quiz.questions.every((q) => typeof q.id === "string" && q.id.length > 0)).toBe(true);
+  });
+
+  it("updateQuiz rewrites the questions and sets the given source", async () => {
+    setTables({ profiles: [profileRow], lessons: [lessonRow({})], quizzes: [quizRow({})] });
+    const provider = createSupabaseDataProvider();
+
+    const nextQuestions: QuizQuestion[] = [
+      { id: "qb", type: "mcq", prompt: "Mới?", options: ["đúng", "sai"], answerIndex: 1, explanation: "e", topic: "t" },
+    ];
+
+    await provider.updateQuiz("q1", nextQuestions, "ai_edited");
+
+    const row = rowAt("quizzes", 0);
+    expect(row.source).toBe("ai_edited");
+    expect((row.questions as Row[])[0].prompt).toBe("Mới?");
+  });
+
+  it("getQuizForLesson returns the quiz of the lesson, or null", async () => {
+    setTables({ profiles: [profileRow], lessons: [lessonRow({})], quizzes: [quizRow({})] });
+    const provider = createSupabaseDataProvider();
+
+    const quiz = await provider.getQuizForLesson("l1");
+    expect(quiz).toMatchObject({ id: "q1", title: "Quiz cũ" });
+
+    expect(await provider.getQuizForLesson("missing")).toBeNull();
+  });
+
+  it("insertQuizAttempt writes an append-only attempt row and returns it mapped", async () => {
+    setTables({ profiles: [profileRow], lessons: [lessonRow({})], quizzes: [quizRow({})], quiz_attempts: [] });
+    const provider = createSupabaseDataProvider();
+
+    const attempt = await provider.insertQuizAttempt({
+      quizId: "q1",
+      courseId: "c1",
+      scorePct: 67,
+      correctCount: 2,
+      totalCount: 3,
+      perQuestion: [
+        { questionId: "qa", given: "0", correct: true },
+        { questionId: "qb", given: "1", correct: false },
+        { questionId: "qc", given: "2", correct: true },
+      ],
+    });
+
+    const inserted = rowAt("quiz_attempts", 0);
+    expect(inserted.user_id).toBe("u1");
+    expect(inserted.quiz_id).toBe("q1");
+    expect(inserted.course_id).toBe("c1");
+    expect(inserted.score_pct).toBe(67);
+    expect(inserted.correct_count).toBe(2);
+    expect(inserted.total_count).toBe(3);
+    expect(attempt.scorePct).toBe(67);
+    expect(attempt.perQuestion).toHaveLength(3);
   });
 });

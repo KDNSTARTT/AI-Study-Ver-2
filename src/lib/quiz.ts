@@ -1,0 +1,11 @@
+// Pure quiz scoring, shared by the client runner (display) and the submit
+// server action (authoritative scoring for quiz_attempts).
+import type { QuizQuestion } from "./types";
+
+export function isAnswerCorrect(question: QuizQuestion, given: string | null): boolean {
+  if (given === null || given.trim() === "") return false;
+  if (question.type === "mcq") return question.answerIndex === Number(given);
+  if (question.type === "true_false") return String(question.answer) === given;
+  const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(",", ".");
+  return question.acceptedAnswers.some((a) => normalize(a) === normalize(given));
+}

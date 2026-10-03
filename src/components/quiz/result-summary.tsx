@@ -13,14 +13,6 @@ export interface QuizResultItem {
   correct: boolean;
 }
 
-export function isAnswerCorrect(question: QuizQuestion, given: string | null): boolean {
-  if (given === null || given.trim() === "") return false;
-  if (question.type === "mcq") return question.answerIndex === Number(given);
-  if (question.type === "true_false") return String(question.answer) === given;
-  const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(",", ".");
-  return question.acceptedAnswers.some((a) => normalize(a) === normalize(given));
-}
-
 function optionLabel(question: QuizQuestion, given: string | null, t: (k: string) => string): string {
   if (given === null || given.trim() === "") return t("notAnswered");
   if (question.type === "mcq") return question.options[Number(given)] ?? "";

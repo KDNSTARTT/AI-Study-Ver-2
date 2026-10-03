@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 
 import LessonBody from "@/components/lessons/lesson-body";
 import LessonFlashcards from "@/components/lessons/lesson-flashcards";
+import LessonQuiz from "@/components/lessons/lesson-quiz";
 import { getDataProvider } from "@/lib/data-provider";
 import type { ContentSource, Lesson } from "@/lib/types";
 
@@ -27,9 +28,10 @@ export default async function LessonPage({ params }: { params: Promise<{ id: str
   const lesson = await loadLesson(id);
   if (!lesson) notFound();
 
-  const [materials, cards, t, tCommon] = await Promise.all([
+  const [materials, cards, quiz, t, tCommon] = await Promise.all([
     getDataProvider().getMaterials(lesson.courseId),
     getDataProvider().getLessonFlashcards(lesson.id),
+    getDataProvider().getQuizForLesson(lesson.id),
     getTranslations("lessons"),
     getTranslations("common"),
   ]);
@@ -93,6 +95,8 @@ export default async function LessonPage({ params }: { params: Promise<{ id: str
       <LessonBody lesson={lesson} />
 
       <LessonFlashcards lessonId={lesson.id} cards={cards} />
+
+      <LessonQuiz lessonId={lesson.id} quiz={quiz} />
     </div>
   );
 }

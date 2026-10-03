@@ -9,12 +9,13 @@ import type {
   Profile,
   ProgressData,
   Quiz,
+  QuizAttempt,
   ReviewSuggestion,
   SrsRating,
   StudyPlanEntry,
   Task,
 } from "./types";
-import type { AnalysisResult, FlashcardsResult, LessonResult } from "./ai/schemas";
+import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
 import { mockDataProvider } from "./mock/data";
 import { createSupabaseDataProvider } from "./supabase/provider";
 import { isSupabaseConfigured } from "./supabase/config";
@@ -99,6 +100,21 @@ export interface DataProvider {
   /** mock mutation: advances the in-memory SRS state of one card (lost on server restart) */
   rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;
   getQuiz(id: string): Promise<Quiz>;
+  /** the single quiz of one lesson; null when the lesson has no quiz yet */
+  getQuizForLesson(lessonId: string): Promise<Quiz | null>;
+  /** inserts an AI-generated quiz (source "ai"), assigning ids to its questions, and returns it */
+  createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz>;
+  /** rewrites the questions (ids preserved on user edit) and sets the row source */
+  updateQuiz(quizId: string, questions: Quiz["questions"], source: "ai" | "ai_edited"): Promise<void>;
+  /** append-only: records one attempt (scoring computed by the caller) */
+  insertQuizAttempt(input: {
+    quizId: string;
+    courseId: string;
+    scorePct: number;
+    correctCount: number;
+    totalCount: number;
+    perQuestion: QuizAttempt["perQuestion"];
+  }): Promise<QuizAttempt>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;
   getTasks(): Promise<Task[]>;
   /** mock mutation: flips a task status in memory (lost on server restart) */

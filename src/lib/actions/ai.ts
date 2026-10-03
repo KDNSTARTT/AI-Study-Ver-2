@@ -1,5 +1,7 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
+
 import { revalidatePath } from "next/cache";
 
 import { chatJSON } from "@/lib/ai/chat";
@@ -7,11 +9,18 @@ import {
   buildAnalysisMessages,
   buildFlashcardsMessages,
   buildLessonMessages,
+  buildQuizMessages,
   prepareAnalysisInput,
 } from "@/lib/ai/prompts";
-import { analysisSchema, flashcardsSchema, lessonSchema } from "@/lib/ai/schemas";
+import {
+  analysisSchema,
+  flashcardsSchema,
+  lessonSchema,
+  quizSchema,
+  type QuizResult,
+} from "@/lib/ai/schemas";
 import { getDataProvider } from "@/lib/data-provider";
-import { mockCannedAnalysis, mockCannedFlashcards, mockCannedLesson } from "@/lib/mock/data";
+import { mockCannedAnalysis, mockCannedFlashcards, mockCannedLesson, mockCannedQuiz } from "@/lib/mock/data";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 export type AnalyzeActionError = "noText" | "aiFailed" | "unknown";
@@ -30,8 +39,29 @@ export type GenerateLessonActionResult =
 
 export type GenerateFlashcardsActionError = "noAnalysis" | "aiFailed" | "unknown";
 
+export type GenerateQuizActionError =
+  | "noAnalysis"
+  | "needsOverwriteConfirm"
+  | "aiFailed"
+  | "unknown";
+
+export type GenerateQuizActionResult =
+  | { ok: true; quizId: string }
+  | { ok: false; error: GenerateQuizActionError };
+
 /** Error message cap for materials.error_message (keeps rows and chips readable). */
 const MAX_ERROR_MESSAGE = 300;
+
+type QuizQuestionWithId = QuizResult["questions"][number] & { id: string };
+
+function withQuestionIds(questions: QuizResult["questions"]): QuizQuestionWithId[] {
+  return questions.map((question): QuizQuestionWithId => {
+    const id = randomUUID();
+    if (question.type === "mcq") return { ...question, id };
+    if (question.type === "true_false") return { ...question, id };
+    return { ...question, id };
+  });
+}
 
 /**
  * Runs the AI analysis for one material: normalize input -> truncate to the
@@ -210,4 +240,71 @@ export async function generateFlashcardsAction(lessonId: string): Promise<
   revalidatePath(`/courses/${lesson.courseId}`);
   revalidatePath("/");
   return { ok: true };
+}
+
+/**
+ * Generates (or regenerates) the single quiz of one lesson from the analysis
+ * plus the lesson outline. Same overwrite rule as lessons: an already-edited
+ * quiz (source "ai_edited") regenerates only with the explicit
+ * overwriteEdited flag; regeneration assigns fresh question ids and flips the
+ * source back to "ai". A failure keeps the old quiz untouched.
+ */
+export async function generateQuizAction(
+  lessonId: string,
+  options?: { overwriteEdited?: boolean },
+): Promise<GenerateQuizActionResult> {
+  const id = String(lessonId ?? "").trim();
+  if (!id) return { ok: false, error: "unknown" };
+
+  const provider = getDataProvider();
+  const lesson = await provider.getLesson(id).catch(() => null);
+  if (!lesson) return { ok: false, error: "unknown" };
+
+  const analyses = await provider.getMaterialAnalyses(lesson.courseId).catch(() => []);
+  const analysis = analyses.find((item) => item.materialId === lesson.materialId);
+  if (!analysis) return { ok: false, error: "noAnalysis" };
+
+  const existing = await provider.getQuizForLesson(id).catch(() => null);
+  if (existing?.source === "ai_edited" && !options?.overwriteEdited) {
+    return { ok: false, error: "needsOverwriteConfirm" };
+  }
+
+  let quiz;
+  try {
+    if (isSupabaseConfigured()) {
+      const { system, user } = buildQuizMessages(analysis, {
+        title: lesson.title,
+        summary: lesson.summary,
+        sections: lesson.sections.map((section) => ({
+          heading: section.heading,
+          keyPoints: section.keyPoints,
+        })),
+      });
+      quiz = await chatJSON({ system, user, schema: quizSchema });
+    } else {
+      // Mock mode: canned content after a short delay so the flow stays walkable.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      quiz = mockCannedQuiz(lesson.title);
+    }
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      MAX_ERROR_MESSAGE,
+    );
+    console.error(`[generateQuizAction] AI call failed for lesson ${id}: ${message}`);
+    return { ok: false, error: "aiFailed" };
+  }
+
+  let quizId: string;
+  if (existing) {
+    await provider.updateQuiz(existing.id, withQuestionIds(quiz.questions), "ai");
+    quizId = existing.id;
+  } else {
+    quizId = (await provider.createQuiz(id, quiz)).id;
+  }
+
+  revalidatePath(`/lessons/${id}`);
+  revalidatePath(`/quiz/${quizId}`);
+  revalidatePath(`/courses/${lesson.courseId}`);
+  return { ok: true, quizId };
 }

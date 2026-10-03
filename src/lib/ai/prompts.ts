@@ -73,3 +73,24 @@ export function buildFlashcardsMessages(analysis: AnalysisResult, lesson: Lesson
     user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
   };
 }
+
+/** The quiz comes from the analysis plus the lesson outline (same input as flashcards). */
+export function buildQuizMessages(analysis: AnalysisResult, lesson: LessonOutline): {
+  system: string;
+  user: string;
+} {
+  return {
+    system: [
+      "You create a practice quiz for university students from a course-material analysis and the lesson outline built from it, and reply with a single JSON object and nothing else.",
+      "The JSON object has exactly these keys:",
+      '- "title": short quiz title.',
+      '- "questions": array of 6-8 questions mixing these three types:',
+      '  - {"type": "mcq", "prompt": question, "options": array of exactly 4 answer options, "answerIndex": index of the correct option, "explanation": why it is correct, "topic": the lesson section tested}',
+      '  - {"type": "true_false", "prompt": statement to judge, "answer": true or false, "explanation", "topic"}',
+      '  - {"type": "fill", "prompt": statement with ___ for the blank, "acceptedAnswers": array of 1-4 acceptable answers, "explanation", "topic"}',
+      "Use each of the three types at least once when the material allows; base every question on the provided analysis and outline and do not invent facts beyond them.",
+      "Write every value in the same language as the analysis content.",
+    ].join("\n"),
+    user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
+  };
+}

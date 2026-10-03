@@ -52,11 +52,30 @@ export type FlashcardsResult = z.infer<typeof flashcardsSchema>;
 
 // ---------- quiz (quizzes.questions) ----------
 
-const questionBase = {
+export const mcqQuestionSchema = z.object({
+  type: z.literal("mcq"),
   prompt: z.string().min(1),
   explanation: z.string().default(""),
   topic: z.string().default(""),
-};
+  options: z.array(z.string().min(1)).min(2),
+  answerIndex: z.number().int().min(0),
+});
+
+export const trueFalseQuestionSchema = z.object({
+  type: z.literal("true_false"),
+  prompt: z.string().min(1),
+  explanation: z.string().default(""),
+  topic: z.string().default(""),
+  answer: z.boolean(),
+});
+
+export const fillQuestionSchema = z.object({
+  type: z.literal("fill"),
+  prompt: z.string().min(1),
+  explanation: z.string().default(""),
+  topic: z.string().default(""),
+  acceptedAnswers: z.array(z.string().min(1)).min(1),
+});
 
 export const quizSchema = z
   .object({
@@ -64,22 +83,9 @@ export const quizSchema = z
     questions: z
       .array(
         z.discriminatedUnion("type", [
-          z.object({
-            type: z.literal("mcq"),
-            ...questionBase,
-            options: z.array(z.string().min(1)).min(2),
-            answerIndex: z.number().int().min(0),
-          }),
-          z.object({
-            type: z.literal("true_false"),
-            ...questionBase,
-            answer: z.boolean(),
-          }),
-          z.object({
-            type: z.literal("fill"),
-            ...questionBase,
-            acceptedAnswers: z.array(z.string().min(1)).min(1),
-          }),
+          mcqQuestionSchema,
+          trueFalseQuestionSchema,
+          fillQuestionSchema,
         ]),
       )
       .min(1),

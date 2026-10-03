@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAnalysisMessages, buildFlashcardsMessages, buildLessonMessages, prepareAnalysisInput } from "./prompts";
+import { buildAnalysisMessages, buildFlashcardsMessages, buildLessonMessages, buildQuizMessages, prepareAnalysisInput } from "./prompts";
 
 describe("prepareAnalysisInput", () => {
   it("trims surrounding whitespace", () => {
@@ -96,5 +96,37 @@ describe("buildFlashcardsMessages", () => {
     expect(user).toContain("Chuỗi số hội tụ.");
     expect(user).toContain("Khái niệm");
     expect(user).toContain("Phân kỳ");
+  });
+});
+
+describe("buildQuizMessages", () => {
+  const analysis = {
+    summary: "Chuỗi số hội tụ.",
+    topics: ["Chuỗi số"],
+    keyConcepts: ["Tiêu chuẩn so sánh"],
+    keywords: ["chuỗi"],
+    reviewQuestions: ["Khi nào hội tụ?"],
+  };
+  const outline = {
+    title: "Chuỗi số",
+    summary: "Bài học về chuỗi số.",
+    sections: [{ heading: "Khái niệm", keyPoints: ["Hội tụ"] }],
+  };
+
+  it("system prompt fixes the quiz JSON shape, the 6-8 range and the language rule", () => {
+    const { system } = buildQuizMessages(analysis, outline);
+    expect(system).toContain("6-8");
+    expect(system).toContain("mcq");
+    expect(system).toContain("true_false");
+    expect(system).toContain("fill");
+    expect(system).toContain("answerIndex");
+    expect(system).toContain("acceptedAnswers");
+    expect(system).toMatch(/same language/i);
+  });
+
+  it("user message carries the analysis and the lesson outline as JSON", () => {
+    const { user } = buildQuizMessages(analysis, outline);
+    expect(user).toContain("Chuỗi số hội tụ.");
+    expect(user).toContain("Khái niệm");
   });
 });

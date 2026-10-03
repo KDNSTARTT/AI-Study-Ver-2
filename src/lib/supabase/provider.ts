@@ -2,10 +2,11 @@
 // Postgres. Every query runs through the signed-in user's session, so RLS — not
 // this file — decides which rows are visible; user_id is never passed in from
 // the caller.
+import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
-import type { AnalysisResult, FlashcardsResult, LessonResult } from "../ai/schemas";
+import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
@@ -19,6 +20,7 @@ import {
   toPlanEntry,
   toProfile,
   toQuiz,
+  toQuizAttempt,
   toStudySession,
   toTask,
   type CourseRow,
@@ -48,6 +50,7 @@ import type {
   MaterialAnalysis,
   ProgressData,
   Quiz,
+  QuizAttempt,
   ReviewSuggestion,
   SrsRating,
   StudyPlanEntry,
@@ -486,6 +489,86 @@ export function createSupabaseDataProvider(): DataProvider {
       ) as QuizRow | null;
       if (!data) throw new Error(`Quiz not found: ${id}`);
       return toQuiz(data);
+    },
+
+    async getQuizForLesson(lessonId: string): Promise<Quiz | null> {
+      const supabase = await db();
+      const data = rows<QuizRow>(
+        await supabase.from("quizzes").select("*").eq("lesson_id", lessonId).order("created_at").limit(1),
+      );
+      const quizRow = data[0];
+      return quizRow ? toQuiz(quizRow) : null;
+    },
+
+    async createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const lessonRow = maybeOne(
+        await supabase.from("lessons").select("course_id").eq("id", lessonId).maybeSingle(),
+      ) as { course_id: string } | null;
+      if (!lessonRow) throw new Error(`Lesson not found: ${lessonId}`);
+
+      const row = maybeOne(
+        await supabase
+          .from("quizzes")
+          .insert({
+            user_id: userId,
+            course_id: lessonRow.course_id,
+            lesson_id: lessonId,
+            title: quiz.title,
+            questions: quiz.questions.map((question) => ({ ...question, id: randomUUID() })),
+            source: "ai",
+          })
+          .select("*")
+          .maybeSingle(),
+      ) as QuizRow | null;
+      if (!row) throw new Error("createQuiz failed");
+      return toQuiz(row);
+    },
+
+    async updateQuiz(
+      quizId: string,
+      questions: Quiz["questions"],
+      source: "ai" | "ai_edited",
+    ): Promise<void> {
+      const supabase = await db();
+      maybeOne(
+        await supabase
+          .from("quizzes")
+          .update({ questions, source })
+          .eq("id", quizId)
+          .select("id")
+          .maybeSingle(),
+      );
+    },
+
+    async insertQuizAttempt(input: {
+      quizId: string;
+      courseId: string;
+      scorePct: number;
+      correctCount: number;
+      totalCount: number;
+      perQuestion: QuizAttempt["perQuestion"];
+    }): Promise<QuizAttempt> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const row = maybeOne(
+        await supabase
+          .from("quiz_attempts")
+          .insert({
+            user_id: userId,
+            quiz_id: input.quizId,
+            course_id: input.courseId,
+            score_pct: input.scorePct,
+            correct_count: input.correctCount,
+            total_count: input.totalCount,
+            per_question: input.perQuestion,
+          })
+          .select("*")
+          .maybeSingle(),
+      ) as QuizAttemptRow | null;
+      if (!row) throw new Error("insertQuizAttempt failed");
+      return toQuizAttempt(row);
     },
 
     async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
