@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { analyzeMaterialAction, generateLessonAction } from "./ai";
+import { analyzeMaterialAction, generateFlashcardsAction, generateLessonAction } from "./ai";
 
-const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis, getMaterialAnalyses, getLessonForMaterial, createLesson, updateLesson } = vi.hoisted(() => ({
+const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis, getMaterialAnalyses, getLessonForMaterial, createLesson, updateLesson, getLesson, getLessonFlashcards, deleteAiFlashcardsByLesson, createFlashcards } = vi.hoisted(() => ({
   chatJSON: vi.fn(),
   getMaterialAnalysisInput: vi.fn(),
   updateMaterialStatus: vi.fn(),
@@ -11,6 +11,10 @@ const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis
   getLessonForMaterial: vi.fn(),
   createLesson: vi.fn(),
   updateLesson: vi.fn(),
+  getLesson: vi.fn(),
+  getLessonFlashcards: vi.fn(),
+  deleteAiFlashcardsByLesson: vi.fn(),
+  createFlashcards: vi.fn(),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -24,6 +28,10 @@ vi.mock("@/lib/data-provider", () => ({
     getLessonForMaterial,
     createLesson,
     updateLesson,
+    getLesson,
+    getLessonFlashcards,
+    deleteAiFlashcardsByLesson,
+    createFlashcards,
   }),
 }));
 
@@ -177,5 +185,89 @@ describe("generateLessonAction", () => {
     expect(result).toEqual({ ok: false, error: "aiFailed" });
     expect(updateLesson).not.toHaveBeenCalled();
     expect(createLesson).not.toHaveBeenCalled();
+  });
+});
+
+const CARDS_RESULT = {
+  cards: [
+    { front: "Chuỗi hình học hội tụ khi nào?", back: "Khi |q| < 1.", topic: "Chuỗi hình học" },
+    { front: "Tiêu chuẩn so sánh?", back: "So với chuỗi p.", topic: "" },
+  ],
+};
+
+const lessonWithCourse = (overrides: Record<string, unknown> = {}) => ({
+  id: "lesson-1",
+  courseId: "c1",
+  materialId: "m1",
+  title: "Chuỗi số",
+  summary: "Tóm tắt",
+  estimatedMinutes: 25,
+  sections: [{ heading: "Khái niệm", paragraphs: ["P"], keyPoints: ["K"] }],
+  flashcardCount: 0,
+  source: "ai",
+  createdAt: "2025-01-02T00:00:00.000Z",
+  ...overrides,
+});
+
+describe("generateFlashcardsAction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getLesson.mockResolvedValue(lessonWithCourse());
+    getMaterialAnalyses.mockResolvedValue([ANALYSIS_ROW]);
+    getLessonFlashcards.mockResolvedValue([]);
+    deleteAiFlashcardsByLesson.mockResolvedValue(undefined);
+    createFlashcards.mockResolvedValue(undefined);
+  });
+
+  it("generates a deck from the analysis and bulk-inserts it", async () => {
+    chatJSON.mockResolvedValue(CARDS_RESULT);
+
+    const result = await generateFlashcardsAction("lesson-1");
+
+    expect(result).toEqual({ ok: true });
+    expect(chatJSON).toHaveBeenCalledTimes(1);
+    expect(createFlashcards).toHaveBeenCalledWith("lesson-1", CARDS_RESULT.cards);
+    expect(deleteAiFlashcardsByLesson).not.toHaveBeenCalled();
+  });
+
+  it("regenerating deletes only the unedited ai cards first, then inserts", async () => {
+    chatJSON.mockResolvedValue(CARDS_RESULT);
+    getLessonFlashcards.mockResolvedValue([
+      { id: "f1", source: "ai" },
+      { id: "f2", source: "manual" },
+    ]);
+
+    const result = await generateFlashcardsAction("lesson-1");
+
+    expect(result).toEqual({ ok: true });
+    expect(deleteAiFlashcardsByLesson).toHaveBeenCalledWith("lesson-1");
+    expect(createFlashcards).toHaveBeenCalledWith("lesson-1", CARDS_RESULT.cards);
+  });
+
+  it("keeps the old deck untouched when the AI call fails", async () => {
+    chatJSON.mockRejectedValue(new Error("AI provider returned 500: boom"));
+
+    const result = await generateFlashcardsAction("lesson-1");
+
+    expect(result).toEqual({ ok: false, error: "aiFailed" });
+    expect(deleteAiFlashcardsByLesson).not.toHaveBeenCalled();
+    expect(createFlashcards).not.toHaveBeenCalled();
+  });
+
+  it("refuses to generate when the material has no analysis", async () => {
+    getMaterialAnalyses.mockResolvedValue([]);
+
+    const result = await generateFlashcardsAction("lesson-1");
+
+    expect(result).toEqual({ ok: false, error: "noAnalysis" });
+    expect(chatJSON).not.toHaveBeenCalled();
+  });
+
+  it("returns unknown when the lesson does not exist", async () => {
+    getLesson.mockRejectedValue(new Error("Lesson not found: nope"));
+
+    const result = await generateFlashcardsAction("nope");
+
+    expect(result).toEqual({ ok: false, error: "unknown" });
   });
 });

@@ -46,3 +46,30 @@ export function buildLessonMessages(analysis: AnalysisResult): { system: string;
     user: `Analysis of the material:\n\n${JSON.stringify(analysis, null, 2)}`,
   };
 }
+
+export interface LessonOutline {
+  title: string;
+  summary: string;
+  sections: { heading: string; keyPoints: string[] }[];
+}
+
+/** Flashcards come from the analysis plus the lesson outline (plan decision), keeping prompts small. */
+export function buildFlashcardsMessages(analysis: AnalysisResult, lesson: LessonOutline): {
+  system: string;
+  user: string;
+} {
+  return {
+    system: [
+      "You create study flashcards for university students from a course-material analysis and the lesson outline built from it, and reply with a single JSON object and nothing else.",
+      "The JSON object has exactly one key:",
+      '- "cards": array of 12-20 flashcard objects, each with:',
+      '  - "front": a question or a term to recall,',
+      '  - "back": the answer in 1-3 sentences,',
+      '  - "topic": the lesson section heading the card belongs to.',
+      "Cover every section of the lesson; base every card on the provided analysis and do not invent facts beyond it.",
+      "Do not repeat the same question; vary the cards across sections.",
+      "Write every value in the same language as the analysis content.",
+    ].join("\n"),
+    user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
+  };
+}

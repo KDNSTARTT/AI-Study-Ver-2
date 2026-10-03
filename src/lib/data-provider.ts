@@ -14,7 +14,7 @@ import type {
   StudyPlanEntry,
   Task,
 } from "./types";
-import type { AnalysisResult, LessonResult } from "./ai/schemas";
+import type { AnalysisResult, FlashcardsResult, LessonResult } from "./ai/schemas";
 import { mockDataProvider } from "./mock/data";
 import { createSupabaseDataProvider } from "./supabase/provider";
 import { isSupabaseConfigured } from "./supabase/config";
@@ -87,6 +87,15 @@ export interface DataProvider {
    */
   updateLesson(lessonId: string, lesson: LessonResult, source: "ai" | "ai_edited"): Promise<void>;
   getDueFlashcards(courseId?: string): Promise<Flashcard[]>;
+  /** every card of one lesson (any due state), for the lesson deck manager */
+  getLessonFlashcards(lessonId: string): Promise<Flashcard[]>;
+  /** bulk-inserts AI cards (source "ai") under the lesson's course; SRS fields take DB defaults (due immediately) */
+  createFlashcards(lessonId: string, cards: FlashcardsResult["cards"]): Promise<void>;
+  /** rewrites one card; an "ai" card flips to "ai_edited", a "manual" card stays "manual" */
+  updateFlashcard(cardId: string, data: { front: string; back: string; topic: string }): Promise<void>;
+  deleteFlashcard(cardId: string): Promise<void>;
+  /** deck regeneration helper: removes only the unedited "ai" cards of the lesson (user edits are kept) */
+  deleteAiFlashcardsByLesson(lessonId: string): Promise<void>;
   /** mock mutation: advances the in-memory SRS state of one card (lost on server restart) */
   rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;
   getQuiz(id: string): Promise<Quiz>;

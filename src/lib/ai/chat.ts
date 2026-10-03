@@ -178,9 +178,8 @@ async function request(model: string, messages: ChatMessage[], config: AIConfig)
     throw new AIError("request", "AI provider returned a non-JSON body");
   });
 
-  const content = extractMessageContent(payload);
-  if (content === null) {
-    throw new AIError("request", "AI provider returned no message content");
-  }
+  // An empty reply is a transient provider failure; feed it to the repair
+  // retry as a failed attempt ("reply is not valid JSON") instead of dying.
+  const content = extractMessageContent(payload) ?? "";
   return content;
 }

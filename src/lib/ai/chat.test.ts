@@ -189,6 +189,27 @@ describe("chatJSON", () => {
     expect(body.messages[3].content).toMatch(/schema validation/i);
   });
 
+  it("treats an empty reply as a failed attempt and repairs once, then succeeds", async () => {
+    const fetchMock = stubFetch(async () => modelReply('{"answer":"second try"}'));
+    fetchMock.mockImplementationOnce(async () => modelReply(""));
+
+    const data = await chatJSON({ system: "s", user: "u", schema: replySchema });
+
+    expect(data).toEqual({ answer: "second try" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("throws a schema AIError after an empty reply and a failed repair", async () => {
+    stubFetch(async () => modelReply(""));
+
+    const error = await chatJSON({ system: "s", user: "u", schema: replySchema }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(error).toBeInstanceOf(AIError);
+    expect((error as AIError).kind).toBe("schema");
+  });
+
   it("throws a schema AIError after the single repair retry", async () => {
     stubFetch(async () => modelReply("still garbage"));
 
@@ -255,18 +276,6 @@ describe("chatJSON", () => {
     expect(error).toBeInstanceOf(AIError);
     expect((error as AIError).kind).toBe("timeout");
     expect((error as Error).message).toMatch(/timed out/i);
-  });
-
-  it("wraps a missing message content as a request error", async () => {
-    stubFetch(async () => modelReply(""));
-
-    const error = await chatJSON({ system: "s", user: "u", schema: replySchema }).catch(
-      (err: unknown) => err,
-    );
-
-    expect(error).toBeInstanceOf(AIError);
-    expect((error as AIError).kind).toBe("request");
-    expect((error as Error).message).toMatch(/no message content/i);
   });
 
   it("maps a timeout abort to a timeout AIError", async () => {

@@ -3,7 +3,7 @@
 // prototype always shows fresh deadlines. Nothing here persists.
 
 import type { DataProvider } from "../data-provider";
-import type { AnalysisResult, LessonResult } from "../ai/schemas";
+import type { AnalysisResult, FlashcardsResult, LessonResult } from "../ai/schemas";
 import type {
   Course,
   DashboardData,
@@ -193,6 +193,19 @@ export function mockCannedLesson(name: string): LessonResult {
         ],
         keyPoints: ["Ôn lại các ý chính trước khi thi", "Tránh lỗi thường gặp đã nêu"],
       },
+    ],
+  };
+}
+
+/** Canned flashcards the mock "AI" returns for a lesson, Vietnamese. */
+export function mockCannedFlashcards(lessonTitle: string): FlashcardsResult {
+  return {
+    cards: [
+      { front: `Bài học "${lessonTitle.slice(0, 30)}" nói về điều gì?`, back: "Tóm lược các khái niệm chính của tài liệu.", topic: "Khái niệm nền tảng" },
+      { front: "Ý chính cần nhớ thứ nhất là gì?", back: "Nắm định nghĩa trước khi làm bài.", topic: "Khái niệm nền tảng" },
+      { front: "Làm cách nào để nhớ ví dụ minh họa?", back: "Làm lại ví dụ bằng tay theo từng bước.", topic: "Ví dụ và cách áp dụng" },
+      { front: "Điểm nào dễ nhầm khi thi?", back: "Bỏ qua các bước biến đổi trung gian.", topic: "Ví dụ và cách áp dụng" },
+      { front: "Ôn gì ngay trước kỳ thi?", back: "Đọc lại các ý chính và tránh lỗi thường gặp.", topic: "Điểm cần nhớ khi thi" },
     ],
   };
 }
@@ -937,6 +950,7 @@ function courseName(courseId: string): string {
 let userCourseCount = 0;
 let userMaterialCount = 0;
 let userLessonCount = 0;
+let userCardCount = 0;
 
 const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-calc2": 42,
@@ -1186,6 +1200,52 @@ export const mockDataProvider: DataProvider = {
       (f) =>
         new Date(f.srs.dueAt) <= now && (courseId ? f.courseId === courseId : true),
     );
+  },
+
+  async getLessonFlashcards(lessonId: string): Promise<Flashcard[]> {
+    return flashcards.filter((f) => f.lessonId === lessonId);
+  },
+
+  async createFlashcards(lessonId: string, cards: FlashcardsResult["cards"]): Promise<void> {
+    const lesson = lessons.find((l) => l.id === lessonId);
+    if (!lesson) throw new Error(`Lesson not found: ${lessonId}`);
+    flashcards.unshift(
+      ...cards.map((card) => ({
+        id: `card-user-${++userCardCount}`,
+        courseId: lesson.courseId,
+        lessonId,
+        front: card.front,
+        back: card.back,
+        topic: card.topic,
+        source: "ai" as const,
+        srs: { ease: 2.5, intervalDays: 0, dueAt: new Date().toISOString(), reps: 0, lapses: 0 },
+      })),
+    );
+  },
+
+  async updateFlashcard(
+    cardId: string,
+    data: { front: string; back: string; topic: string },
+  ): Promise<void> {
+    const card = flashcards.find((f) => f.id === cardId);
+    if (!card) throw new Error(`Flashcard not found: ${cardId}`);
+    card.front = data.front;
+    card.back = data.back;
+    card.topic = data.topic;
+    if (card.source === "ai") card.source = "ai_edited";
+  },
+
+  async deleteFlashcard(cardId: string): Promise<void> {
+    const index = flashcards.findIndex((f) => f.id === cardId);
+    if (index >= 0) flashcards.splice(index, 1);
+  },
+
+  async deleteAiFlashcardsByLesson(lessonId: string): Promise<void> {
+    for (let i = flashcards.length - 1; i >= 0; i -= 1) {
+      if (flashcards[i].lessonId === lessonId && flashcards[i].source === "ai") {
+        flashcards.splice(i, 1);
+      }
+    }
   },
 
   async rateFlashcard(cardId: string, rating: SrsRating) {

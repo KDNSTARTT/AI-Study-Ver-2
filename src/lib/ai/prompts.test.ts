@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAnalysisMessages, buildLessonMessages, prepareAnalysisInput } from "./prompts";
+import { buildAnalysisMessages, buildFlashcardsMessages, buildLessonMessages, prepareAnalysisInput } from "./prompts";
 
 describe("prepareAnalysisInput", () => {
   it("trims surrounding whitespace", () => {
@@ -64,5 +64,37 @@ describe("buildLessonMessages", () => {
     const { user } = buildLessonMessages(analysis);
     expect(user).toContain("Chuỗi số hội tụ và tiêu chuẩn so sánh.");
     expect(user).toContain("reviewQuestions");
+  });
+});
+
+describe("buildFlashcardsMessages", () => {
+  const analysis = {
+    summary: "Chuỗi số hội tụ.",
+    topics: ["Chuỗi số"],
+    keyConcepts: ["Tiêu chuẩn so sánh"],
+    keywords: ["chuỗi"],
+    reviewQuestions: ["Khi nào hội tụ?"],
+  };
+  const outline = {
+    title: "Chuỗi số",
+    summary: "Bài học về chuỗi số.",
+    sections: [{ heading: "Khái niệm", keyPoints: ["Hội tụ", "Phân kỳ"] }],
+  };
+
+  it("system prompt fixes the cards JSON shape, the 12-20 range and the language rule", () => {
+    const { system } = buildFlashcardsMessages(analysis, outline);
+    expect(system).toContain("cards");
+    expect(system).toContain("12-20");
+    expect(system).toContain("front");
+    expect(system).toContain("back");
+    expect(system).toContain("topic");
+    expect(system).toMatch(/same language/i);
+  });
+
+  it("user message carries the analysis and the lesson outline as JSON", () => {
+    const { user } = buildFlashcardsMessages(analysis, outline);
+    expect(user).toContain("Chuỗi số hội tụ.");
+    expect(user).toContain("Khái niệm");
+    expect(user).toContain("Phân kỳ");
   });
 });

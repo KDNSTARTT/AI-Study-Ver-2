@@ -5,7 +5,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
-import type { AnalysisResult, LessonResult } from "../ai/schemas";
+import type { AnalysisResult, FlashcardsResult, LessonResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
@@ -401,6 +401,82 @@ export function createSupabaseDataProvider(): DataProvider {
         await (courseId ? query.eq("course_id", courseId) : query),
       );
       return data.map(toFlashcard);
+    },
+
+    async getLessonFlashcards(lessonId: string): Promise<Flashcard[]> {
+      const supabase = await db();
+      // flashcards has no created_at column; due_at orders upcoming cards first
+      const data = rows<FlashcardRow>(
+        await supabase.from("flashcards").select("*").eq("lesson_id", lessonId).order("due_at"),
+      );
+      return data.map(toFlashcard);
+    },
+
+    async createFlashcards(lessonId: string, cards: FlashcardsResult["cards"]): Promise<void> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const lessonRow = maybeOne(
+        await supabase.from("lessons").select("course_id").eq("id", lessonId).maybeSingle(),
+      ) as { course_id: string } | null;
+      if (!lessonRow) throw new Error(`Lesson not found: ${lessonId}`);
+
+      rows<{ id: string }>(
+        await supabase
+          .from("flashcards")
+          .insert(
+            cards.map((card) => ({
+              user_id: userId,
+              course_id: lessonRow.course_id,
+              lesson_id: lessonId,
+              front: card.front,
+              back: card.back,
+              topic: card.topic,
+              source: "ai",
+            })),
+          )
+          .select("id"),
+      );
+    },
+
+    async updateFlashcard(
+      cardId: string,
+      data: { front: string; back: string; topic: string },
+    ): Promise<void> {
+      const supabase = await db();
+      // only an unedited AI card flips to ai_edited; a manual card keeps its source
+      const current = maybeOne(
+        await supabase.from("flashcards").select("source").eq("id", cardId).maybeSingle(),
+      ) as { source: string } | null;
+      if (!current) throw new Error(`Flashcard not found: ${cardId}`);
+      const source = current.source === "ai" ? "ai_edited" : current.source;
+
+      maybeOne(
+        await supabase
+          .from("flashcards")
+          .update({ front: data.front, back: data.back, topic: data.topic, source })
+          .eq("id", cardId)
+          .select("id")
+          .maybeSingle(),
+      );
+    },
+
+    async deleteFlashcard(cardId: string): Promise<void> {
+      const supabase = await db();
+      maybeOne(
+        await supabase.from("flashcards").delete().eq("id", cardId).select("id").maybeSingle(),
+      );
+    },
+
+    async deleteAiFlashcardsByLesson(lessonId: string): Promise<void> {
+      const supabase = await db();
+      rows<{ id: string }>(
+        await supabase
+          .from("flashcards")
+          .delete()
+          .eq("lesson_id", lessonId)
+          .eq("source", "ai")
+          .select("id"),
+      );
     },
 
     async getQuiz(id: string): Promise<Quiz> {

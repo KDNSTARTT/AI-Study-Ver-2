@@ -3,10 +3,15 @@
 import { revalidatePath } from "next/cache";
 
 import { chatJSON } from "@/lib/ai/chat";
-import { buildAnalysisMessages, buildLessonMessages, prepareAnalysisInput } from "@/lib/ai/prompts";
-import { analysisSchema, lessonSchema } from "@/lib/ai/schemas";
+import {
+  buildAnalysisMessages,
+  buildFlashcardsMessages,
+  buildLessonMessages,
+  prepareAnalysisInput,
+} from "@/lib/ai/prompts";
+import { analysisSchema, flashcardsSchema, lessonSchema } from "@/lib/ai/schemas";
 import { getDataProvider } from "@/lib/data-provider";
-import { mockCannedAnalysis, mockCannedLesson } from "@/lib/mock/data";
+import { mockCannedAnalysis, mockCannedFlashcards, mockCannedLesson } from "@/lib/mock/data";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 export type AnalyzeActionError = "noText" | "aiFailed" | "unknown";
@@ -22,6 +27,8 @@ export type GenerateLessonActionError =
 export type GenerateLessonActionResult =
   | { ok: true; lessonId: string }
   | { ok: false; error: GenerateLessonActionError };
+
+export type GenerateFlashcardsActionError = "noAnalysis" | "aiFailed" | "unknown";
 
 /** Error message cap for materials.error_message (keeps rows and chips readable). */
 const MAX_ERROR_MESSAGE = 300;
@@ -145,4 +152,62 @@ export async function generateLessonAction(
 
   refresh(lessonId);
   return { ok: true, lessonId };
+}
+
+/**
+ * Generates (or regenerates) the flashcard deck of one lesson from the
+ * analysis plus the lesson outline. Regeneration replaces only unedited "ai"
+ * cards; "ai_edited" and "manual" cards are kept (plan rule), so no overwrite
+ * flag is needed. The old deck is only touched after the AI reply passes its
+ * schema, so a failure leaves the existing cards untouched.
+ */
+export async function generateFlashcardsAction(lessonId: string): Promise<
+  { ok: true } | { ok: false; error: GenerateFlashcardsActionError }
+> {
+  const id = String(lessonId ?? "").trim();
+  if (!id) return { ok: false, error: "unknown" };
+
+  const provider = getDataProvider();
+  const lesson = await provider.getLesson(id).catch(() => null);
+  if (!lesson) return { ok: false, error: "unknown" };
+
+  const analyses = await provider.getMaterialAnalyses(lesson.courseId).catch(() => []);
+  const analysis = analyses.find((item) => item.materialId === lesson.materialId);
+  if (!analysis) return { ok: false, error: "noAnalysis" };
+
+  let cards;
+  try {
+    if (isSupabaseConfigured()) {
+      const { system, user } = buildFlashcardsMessages(analysis, {
+        title: lesson.title,
+        summary: lesson.summary,
+        sections: lesson.sections.map((section) => ({
+          heading: section.heading,
+          keyPoints: section.keyPoints,
+        })),
+      });
+      cards = await chatJSON({ system, user, schema: flashcardsSchema });
+    } else {
+      // Mock mode: canned content after a short delay so the flow stays walkable.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      cards = mockCannedFlashcards(lesson.title);
+    }
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      MAX_ERROR_MESSAGE,
+    );
+    console.error(`[generateFlashcardsAction] AI call failed for lesson ${id}: ${message}`);
+    return { ok: false, error: "aiFailed" };
+  }
+
+  const existing = await provider.getLessonFlashcards(id).catch(() => []);
+  if (existing.length > 0) await provider.deleteAiFlashcardsByLesson(id);
+  await provider.createFlashcards(id, cards.cards);
+
+  revalidatePath("/review/flashcards");
+  revalidatePath(`/lessons/${id}`);
+  revalidatePath(`/courses/${lesson.courseId}`);
+  revalidatePath("/");
+  return { ok: true };
 }

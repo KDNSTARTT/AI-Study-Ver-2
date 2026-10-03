@@ -37,7 +37,7 @@ interface Builder {
   order(col: string, opts?: { ascending?: boolean }): Builder;
   limit(n: number): Builder;
   maybeSingle(): Builder;
-  insert(values: Record<string, unknown>): Builder;
+  insert(values: Record<string, unknown> | Record<string, unknown>[]): Builder;
   delete(): Builder;
   update(values: Record<string, unknown>): Builder;
   then<R>(res: (v: QueryResult) => R, rej: (e: unknown) => R): Promise<R>;
@@ -64,26 +64,31 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
     let ascending = true;
     let limitCount: number | null = null;
     let single = false;
-    let insertValues: Record<string, unknown> | null = null;
+    let insertValues: Record<string, unknown> | Record<string, unknown>[] | null = null;
     let updateValues: Record<string, unknown> | null = null;
     let insertCount = 0;
   let deleteMode = false;
 
     const exec = (): QueryResult => {
       if (insertValues) {
-        insertCount += 1;
-        const row: Row = { ...insertValues };
-        // DB-side now() defaults the provider relies on in .select() after insert
-        for (const col of ["uploaded_at", "due_at", "completed_at", "started_at", "awarded_at"]) {
-          if (row[col] === undefined) row[col] = NOW.toISOString();
-        }
-        row.id = `${table}-${insertCount}`;
-        row.created_at = NOW.toISOString();
-        all = [...all, row];
+        // bulk insert: an array lands row by row, one generated id per row
+        const list = Array.isArray(insertValues) ? insertValues : [insertValues];
+        const insertedRows = list.map((values) => {
+          insertCount += 1;
+          const row: Row = { ...values };
+          // DB-side now() defaults the provider relies on in .select() after insert
+          for (const col of ["uploaded_at", "due_at", "completed_at", "started_at", "awarded_at"]) {
+            if (row[col] === undefined) row[col] = NOW.toISOString();
+          }
+          row.id = `${table}-${insertCount}`;
+          row.created_at = NOW.toISOString();
+          return row;
+        });
+        all = [...all, ...insertedRows];
         tables[table] = all;
         return single
-          ? { data: row, error: null }
-          : { data: [row], error: null };
+          ? { data: insertedRows[0] ?? null, error: null }
+          : { data: insertedRows, error: null };
       }
       if (updateValues) {
         const matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
@@ -1231,5 +1236,132 @@ describe("createSupabaseDataProvider — lesson writes", () => {
     expect(lesson).toMatchObject({ id: "l1", materialId: "m1", flashcardCount: 1, quizId: "q1" });
 
     expect(await provider.getLessonForMaterial("missing")).toBeNull();
+  });
+});
+
+describe("createSupabaseDataProvider — flashcard writes", () => {
+  const lessonRow = (overrides: Row): Row => ({
+    id: "l1",
+    user_id: "u1",
+    course_id: "c1",
+    material_id: "m1",
+    title: "Chuỗi số",
+    summary: "Tóm tắt",
+    estimated_minutes: 25,
+    sections: [{ heading: "H", paragraphs: ["P"], keyPoints: ["K"] }],
+    source: "ai",
+    created_at: "2025-01-02T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const cardRow = (overrides: Row): Row => ({
+    id: "f1",
+    user_id: "u1",
+    course_id: "c1",
+    lesson_id: "l1",
+    front: "Mặt trước",
+    back: "Mặt sau",
+    topic: "Khái niệm",
+    tags: [],
+    source: "ai",
+    ease: 2.5,
+    interval_days: 0,
+    due_at: "2025-01-08T00:00:00.000Z",
+    reps: 0,
+    lapses: 0,
+    ...overrides,
+  });
+
+  const cards = [
+    { front: "Chuỗi hình học hội tụ khi nào?", back: "Khi |q| < 1.", topic: "Chuỗi hình học" },
+    { front: "Tiêu chuẩn so sánh?", back: "So với chuỗi p.", topic: "" },
+  ];
+
+  it("getLessonFlashcards returns the cards of one lesson only", async () => {
+    setTables({
+      profiles: [profileRow],
+      lessons: [lessonRow({})],
+      flashcards: [cardRow({}), cardRow({ id: "f2", lesson_id: "l2" })],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const cards = await provider.getLessonFlashcards("l1");
+    expect(cards.map((c) => c.id)).toEqual(["f1"]);
+    expect(cards[0]).toMatchObject({ front: "Mặt trước", back: "Mặt sau", topic: "Khái niệm" });
+  });
+
+  it("createFlashcards bulk-inserts ai cards under the lesson's course", async () => {
+    setTables({ profiles: [profileRow], lessons: [lessonRow({})], flashcards: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.createFlashcards("l1", cards);
+
+    const all = (state.tables as Record<string, Row[]>).flashcards;
+    expect(all).toHaveLength(2);
+    expect(all[0].user_id).toBe("u1");
+    expect(all[0].course_id).toBe("c1");
+    expect(all[0].lesson_id).toBe("l1");
+    expect(all[0].source).toBe("ai");
+    expect(all[1].front).toBe("Tiêu chuẩn so sánh?");
+    expect(all[1].topic).toBe("");
+  });
+
+  it("updateFlashcard rewrites fields and flips an ai card to ai_edited", async () => {
+    setTables({ profiles: [profileRow], lessons: [lessonRow({})], flashcards: [cardRow({})] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.updateFlashcard("f1", { front: "Trước mới", back: "Sau mới", topic: "Mới" });
+
+    const row = rowAt("flashcards", 0);
+    expect(row.front).toBe("Trước mới");
+    expect(row.back).toBe("Sau mới");
+    expect(row.topic).toBe("Mới");
+    expect(row.source).toBe("ai_edited");
+  });
+
+  it("updateFlashcard keeps the manual source on a manual card", async () => {
+    setTables({
+      profiles: [profileRow],
+      lessons: [lessonRow({})],
+      flashcards: [cardRow({ source: "manual" })],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.updateFlashcard("f1", { front: "Trước mới", back: "Sau mới", topic: "Mới" });
+
+    expect(rowAt("flashcards", 0).source).toBe("manual");
+  });
+
+  it("deleteFlashcard removes exactly that row", async () => {
+    setTables({
+      profiles: [profileRow],
+      lessons: [lessonRow({})],
+      flashcards: [cardRow({}), cardRow({ id: "f2", front: "Giữ lại" })],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.deleteFlashcard("f1");
+
+    const all = (state.tables as Record<string, Row[]>).flashcards;
+    expect(all.map((c) => c.id)).toEqual(["f2"]);
+  });
+
+  it("deleteAiFlashcardsByLesson removes only unedited ai cards of that lesson", async () => {
+    setTables({
+      profiles: [profileRow],
+      lessons: [lessonRow({})],
+      flashcards: [
+        cardRow({}),
+        cardRow({ id: "f2", source: "ai_edited" }),
+        cardRow({ id: "f3", source: "manual" }),
+        cardRow({ id: "f4", lesson_id: "l2" }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.deleteAiFlashcardsByLesson("l1");
+
+    const all = (state.tables as Record<string, Row[]>).flashcards;
+    expect(all.map((c) => c.id)).toEqual(["f2", "f3", "f4"]);
   });
 });
