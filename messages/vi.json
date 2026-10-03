@@ -168,6 +168,7 @@
     "empty": "Chưa có bài học nào.",
     "emptyHint": "Tải lên tài liệu ở một môn học để tạo bài học.",
     "backToCourse": "Về môn học",
+    "backToLessons": "Về danh sách bài học",
     "fromMaterial": "Từ tài liệu",
     "keyPoints": "Điểm cần nhớ",
     "cardCount": "{count} thẻ",

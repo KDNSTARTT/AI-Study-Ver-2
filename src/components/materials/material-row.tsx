@@ -110,7 +110,8 @@ export default function MaterialRow({
         );
         return;
       }
-      router.push(`/lessons/${result.lessonId}`);
+      // generating happens from the course detail card, so back returns there
+      router.push(`/lessons/${result.lessonId}?from=course`);
     });
   }
 

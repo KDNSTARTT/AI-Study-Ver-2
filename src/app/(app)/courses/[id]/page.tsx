@@ -149,7 +149,7 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
               {lessons.map((lesson) => (
                 <Link
                   key={lesson.id}
-                  href={`/lessons/${lesson.id}`}
+                  href={`/lessons/${lesson.id}?from=course`}
                   className="group focus-visible:ring-primary-soft -mx-2 flex items-start gap-3 rounded-[var(--r-btn)] px-2 py-2.5 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-[3.5px]"
                 >
                   <span className="bg-primary-soft text-primary mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-[var(--r-btn)]">
@@ -214,7 +214,7 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
                   <MaterialRow
                     key={material.id}
                     material={material}
-                    lessonHref={lesson && material.status === "analyzed" ? `/lessons/${lesson.id}` : undefined}
+                    lessonHref={lesson && material.status === "analyzed" ? `/lessons/${lesson.id}?from=course` : undefined}
                     analysis={analysesByMaterial[material.id]}
                     canGenerateLesson={material.status === "analyzed" && !lesson}
                   />

@@ -23,8 +23,15 @@ const SOURCE_KEY: Record<ContentSource, string> = {
   ai_edited: "sourceAiEdited",
 };
 
-export default async function LessonPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function LessonPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ from?: string }>;
+}) {
   const { id } = await params;
+  const { from } = await searchParams;
   const lesson = await loadLesson(id);
   if (!lesson) notFound();
 
@@ -37,14 +44,20 @@ export default async function LessonPage({ params }: { params: Promise<{ id: str
   ]);
   const materialName = materials.find((m) => m.id === lesson.materialId)?.name;
 
+  // Back follows where the user came from: the course detail passes ?from=course,
+  // the Lessons list (sidebar) does not, so it returns to /lessons.
+  const fromCourse = from === "course";
+  const backHref = fromCourse ? `/courses/${lesson.courseId}` : "/lessons";
+  const backLabel = fromCourse ? t("backToCourse") : t("backToLessons");
+
   return (
     <div className="flex flex-col gap-[18px]">
       <Link
-        href={`/courses/${lesson.courseId}`}
+        href={backHref}
         className="text-muted hover:text-primary inline-flex w-fit cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
       >
         <ArrowLeft size={14} aria-hidden />
-        {t("backToCourse")}
+        {backLabel}
       </Link>
 
       <header className="card flex flex-col gap-3">

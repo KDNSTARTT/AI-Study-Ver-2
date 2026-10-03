@@ -168,6 +168,7 @@
     "empty": "No lessons yet.",
     "emptyHint": "Upload a material in a course to generate a lesson.",
     "backToCourse": "Back to course",
+    "backToLessons": "Back to lessons",
     "fromMaterial": "From material",
     "keyPoints": "Key points",
     "cardCount": "{count, plural, one {# card} other {# cards}}",
