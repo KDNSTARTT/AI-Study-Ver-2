@@ -236,11 +236,31 @@ export interface CourseProgress {
   percent: number;
 }
 
+export type FocusStatKey = "recentAccuracy" | "recentAccuracyEmpty" | "dueCards" | "nextExam";
+
+/**
+ * Renders through the dashboard catalog: `recentAccuracyLabel`/`...Value` etc.
+ * keyed by `key`; `values` are the interpolated params. Strings never come
+ * from the provider — they violate the i18n rule.
+ */
 export interface FocusStat {
-  label: string;
-  value: string;
+  key: FocusStatKey;
+  values: Record<string, string | number>;
   /** true renders the value in the urgency red */
   warn?: boolean;
+}
+
+export type ReviewSuggestionKind = "due_cards" | "gap" | "retake_quiz" | "stale" | "task";
+
+/**
+ * A review suggestion carries data only; the screen renders title/reason/meta
+ * from the review catalog's per-kind templates with `values` interpolated.
+ */
+export interface ReviewSuggestion {
+  id: string;
+  kind: ReviewSuggestionKind;
+  values: Record<string, string | number>;
+  href: string;
 }
 
 export interface DashboardData {
@@ -270,11 +290,9 @@ export interface CourseDetail {
 
 export interface ReviewSuggestion {
   id: string;
-  kind: "due_cards" | "gap" | "retake_quiz" | "task";
-  title: string;
-  reason: string;
+  kind: ReviewSuggestionKind;
+  values: Record<string, string | number>;
   href: string;
-  meta: string;
 }
 
 export interface ProgressData {

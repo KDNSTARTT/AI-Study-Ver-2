@@ -1,8 +1,10 @@
+import { Lightbulb } from "@phosphor-icons/react/dist/ssr";
 import { getTranslations } from "next-intl/server";
 
 import GapPanel from "@/components/review/gap-panel";
 import ReviewSuggestionList from "@/components/review/review-suggestion-list";
 import PageHeader from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/state-blocks";
 import { getDataProvider } from "@/lib/data-provider";
 import type { GapSeverity } from "@/lib/types";
 
@@ -35,7 +37,15 @@ export default async function ReviewPage() {
         <GapPanel gaps={openGaps} courseNames={courseNames} />
       </div>
       <section className="card mt-4">
-        <ReviewSuggestionList suggestions={suggestions} />
+        {suggestions.length === 0 ? (
+          <EmptyState
+            title={t("suggestionsEmpty")}
+            hint={t("suggestionsEmptyHint")}
+            icon={<Lightbulb size={26} aria-hidden />}
+          />
+        ) : (
+          <ReviewSuggestionList suggestions={suggestions} />
+        )}
       </section>
     </div>
   );

@@ -41,16 +41,16 @@ export default async function TodayFocus({
         <div className="mt-4 mb-[18px] flex flex-wrap gap-2.5">
           {focus.stats.map((stat) => (
             <div
-              key={stat.label}
+              key={stat.key}
               className="bg-surface-2 min-w-[132px] flex-1 rounded-[var(--r-btn)] px-3.5 py-2.5 shadow-[inset_0_-2px_0_rgba(42,33,25,0.05),inset_0_1px_0_rgba(255,255,255,0.8)]"
             >
               <div className="text-muted text-[11px] font-extrabold tracking-[0.5px] uppercase">
-                {stat.label}
+                {t(`${stat.key}Label`, stat.values)}
               </div>
               <div
                 className={`font-display mt-0.5 text-[16px] font-bold ${stat.warn ? "text-red" : "text-ink"}`}
               >
-                {stat.value}
+                {t(`${stat.key}Value`, stat.values)}
               </div>
             </div>
           ))}

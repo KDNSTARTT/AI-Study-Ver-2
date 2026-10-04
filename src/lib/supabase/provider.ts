@@ -46,6 +46,7 @@ import type {
   Flashcard,
   FocusAction,
   FocusStat,
+  GapSeverity,
   KnowledgeGap,
   Lesson,
   Material,
@@ -618,53 +619,110 @@ export function createSupabaseDataProvider(): DataProvider {
 
     async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
       const supabase = await db();
-      const now = new Date();
+      const now = Date.now();
 
-      const [gapData, cardData, courseData] = await Promise.all([
-        supabase
-          .from("knowledge_gaps")
-          .select("*")
-          .eq("status", "open")
-          .order("accuracy_pct"),
+      const [gapData, cardData, quizData, attemptData, courseData] = await Promise.all([
+        supabase.from("knowledge_gaps").select("*").eq("status", "open"),
         supabase.from("flashcards").select("course_id, due_at"),
+        supabase.from("quizzes").select("id, title, course_id"),
+        supabase.from("quiz_attempts").select("quiz_id, score_pct, completed_at"),
         supabase.from("courses").select("id, name"),
       ]);
 
       const gaps = rows<KnowledgeGapRow>(gapData).map(toKnowledgeGap);
       const cards = rows<{ course_id: string; due_at: string }>(cardData);
+      const quizzes = rows<{ id: string; title: string; course_id: string }>(quizData);
+      const attempts = rows<{ quiz_id: string; score_pct: number; completed_at: string }>(
+        attemptData,
+      );
       const courseNames = new Map(
         rows<{ id: string; name: string }>(courseData).map((c) => [c.id, c.name]),
       );
+      const courseOf = (courseId: string) => courseNames.get(courseId) ?? courseId;
 
-      const suggestions: ReviewSuggestion[] = gaps.slice(0, 3).map((gap) => ({
-        id: gap.id,
-        kind: "gap" as const,
-        title: `Vá lỗ hổng: ${gap.topic}`,
-        reason: `Độ chính xác ${Math.round(gap.accuracyPct)}%, mức nghiêm trọng ${gap.severity === "high" ? "cao" : gap.severity === "medium" ? "trung bình" : "thấp"}.`,
-        href: "/review/flashcards",
-        meta: courseNames.get(gap.courseId) ?? gap.courseId,
-      }));
+      const suggestions: ReviewSuggestion[] = [];
+      const severityRank: Record<GapSeverity, number> = { high: 0, medium: 1, low: 2 };
 
-      // No gaps recorded yet (Phases 3–4 fill that table) — fall back to the
-      // course with the most cards actually due, which is real data today.
-      if (suggestions.length === 0) {
+      // Worst open gap: highest severity, then lowest accuracy.
+      const [topGap] = [...gaps].sort(
+        (a, b) => severityRank[a.severity] - severityRank[b.severity] || a.accuracyPct - b.accuracyPct,
+      );
+      if (topGap) {
+        suggestions.push({
+          id: topGap.id,
+          kind: "gap",
+          values: {
+            topic: topGap.topic,
+            pct: Math.round(topGap.accuracyPct),
+            severity: topGap.severity,
+            course: courseOf(topGap.courseId),
+          },
+          href: `/review/flashcards?course=${topGap.courseId}&topic=${encodeURIComponent(topGap.topic)}`,
+        });
+      }
+
+      // The course with the most cards actually due.
+      const dueCards = cards.filter((c) => new Date(c.due_at) <= new Date(now));
+      if (dueCards.length > 0) {
         const dueByCourse = new Map<string, number>();
-        for (const card of cards) {
-          if (new Date(card.due_at) <= now) {
-            dueByCourse.set(card.course_id, (dueByCourse.get(card.course_id) ?? 0) + 1);
-          }
+        for (const card of dueCards) {
+          dueByCourse.set(card.course_id, (dueByCourse.get(card.course_id) ?? 0) + 1);
         }
-        const top = [...dueByCourse.entries()].sort((a, b) => b[1] - a[1])[0];
-        if (top) {
-          suggestions.push({
-            id: `due-${top[0]}`,
-            kind: "due_cards",
-            title: `Ôn ${top[1]} thẻ đến hạn`,
-            reason: "Nhóm thẻ đến hạn nhiều nhất của bạn.",
-            href: "/review/flashcards",
-            meta: courseNames.get(top[0]) ?? top[0],
-          });
+        const [courseId, count] = [...dueByCourse.entries()].sort((a, b) => b[1] - a[1])[0];
+        suggestions.push({
+          id: `due-${courseId}`,
+          kind: "due_cards",
+          values: { count, course: courseOf(courseId) },
+          href: "/review/flashcards",
+        });
+      }
+
+      // Latest attempt per quiz drives both quiz-based suggestions.
+      const latestByQuiz = new Map<string, { score_pct: number; completed_at: string }>();
+      for (const attempt of attempts) {
+        const current = latestByQuiz.get(attempt.quiz_id);
+        if (!current || new Date(attempt.completed_at) > new Date(current.completed_at)) {
+          latestByQuiz.set(attempt.quiz_id, attempt);
         }
+      }
+      const quizOf = (quizId: string) => quizzes.find((q) => q.id === quizId);
+
+      // Weak recent quiz: latest attempt scored below the gap threshold.
+      const weak = [...latestByQuiz.entries()]
+        .filter(([, attempt]) => attempt.score_pct < 70)
+        .sort((a, b) => new Date(b[1].completed_at).getTime() - new Date(a[1].completed_at).getTime())[0];
+      if (weak && quizOf(weak[0])) {
+        const quiz = quizOf(weak[0])!;
+        suggestions.push({
+          id: `retake-${quiz.id}`,
+          kind: "retake_quiz",
+          values: { quizTitle: quiz.title, pct: Math.round(weak[1].score_pct), course: courseOf(quiz.course_id) },
+          href: `/quiz/${quiz.id}`,
+        });
+      }
+
+      // Stale content: a quiz whose latest attempt is at least a week old
+      // (skipping one already suggested above).
+      const STALE_AFTER_DAYS = 7;
+      const stale = [...latestByQuiz.entries()]
+        .filter(
+          ([quizId, attempt]) =>
+            quizId !== weak?.[0] &&
+            now - new Date(attempt.completed_at).getTime() >= STALE_AFTER_DAYS * 86_400_000,
+        )
+        .sort((a, b) => new Date(a[1].completed_at).getTime() - new Date(b[1].completed_at).getTime())[0];
+      if (stale && quizOf(stale[0])) {
+        const quiz = quizOf(stale[0])!;
+        suggestions.push({
+          id: `stale-${quiz.id}`,
+          kind: "stale",
+          values: {
+            quizTitle: quiz.title,
+            count: Math.floor((now - new Date(stale[1].completed_at).getTime()) / 86_400_000),
+            course: courseOf(quiz.course_id),
+          },
+          href: `/quiz/${quiz.id}`,
+        });
       }
 
       return suggestions;
@@ -820,22 +878,25 @@ export function createSupabaseDataProvider(): DataProvider {
         .reduce((sum, p) => sum + p.plannedMinutes, 0);
       const plannedMinutes = thisWeek.reduce((sum, p) => sum + p.plannedMinutes, 0);
 
-      const stats: FocusStat[] = [
-        {
-          label: "Độ chính xác quiz gần nhất",
-          value: lastAttempt ? `${Math.round(lastAttempt.score_pct)}%` : "—",
-          warn: lastAttempt ? lastAttempt.score_pct < 50 : undefined,
-        },
-        { label: "Thẻ đến hạn", value: `${dueCount} thẻ` },
-      ];
+      const stats: FocusStat[] = [];
+      if (lastAttempt) {
+        stats.push({
+          key: "recentAccuracy",
+          values: { pct: Math.round(lastAttempt.score_pct) },
+          warn: lastAttempt.score_pct < 50,
+        });
+      } else {
+        stats.push({ key: "recentAccuracyEmpty", values: {} });
+      }
+      stats.push({ key: "dueCards", values: { count: dueCount } });
 
       const nextExam = courses
         .filter((c) => c.code)
         .sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
-      if (nextExam) {
+      if (nextExam?.code) {
         stats.push({
-          label: `Kỳ thi ${nextExam.code}`,
-          value: `còn ${daysUntil(nextExam.examDate)} ngày`,
+          key: "nextExam",
+          values: { code: nextExam.code, count: daysUntil(nextExam.examDate) },
           warn: true,
         });
       }

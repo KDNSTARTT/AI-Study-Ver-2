@@ -109,6 +109,31 @@ describe("message catalogs", () => {
     expect(missing).toEqual([]);
   });
 
+  it("carry display units inside value templates (provider data is unit-free)", () => {
+    // regression guard: the dashboard accuracy stat shipped the
+    // template "{pct}" and silently rendered "42" instead of "42%" — the
+    // provider sends bare numbers, so the unit belongs to the template.
+    for (const [locale, catalog] of [
+      ["vi", vi.dashboard],
+      ["en", en.dashboard],
+    ] as const) {
+      expect(String(catalog.recentAccuracyValue), locale).toMatch(/\{pct\}%$/);
+    }
+  });
+
+  it("never put an em-dash in UI copy (the project conventions rule)", () => {
+    // The catalogs ARE the UI copy; the project conventions forbid em-dashes there. This
+    // rule was previously unenforced — an em-dash shipped in
+    // dashboard.recentAccuracyEmptyValue and survived every gate.
+    for (const [locale, catalog] of Object.entries({ vi, en })) {
+      for (const [ns, entries] of Object.entries(catalog)) {
+        for (const [key, value] of Object.entries(entries)) {
+          expect(String(value), `${locale}.${ns}.${key}`).not.toContain("—");
+        }
+      }
+    }
+  });
+
   it("keep vi and en in sync (same namespaces and keys)", () => {
     const problems: string[] = [];
     const namespaces = new Set([...Object.keys(en), ...Object.keys(vi)]);

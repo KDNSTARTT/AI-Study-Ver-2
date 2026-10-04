@@ -10,6 +10,7 @@ import type {
   DashboardData,
   DayHours,
   Flashcard,
+  FocusStat,
   KnowledgeGap,
   Lesson,
   Material,
@@ -1089,6 +1090,17 @@ export const mockDataProvider: DataProvider = {
     const exam = [...courses]
       .filter((c) => c.code)
       .sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
+    const stats: FocusStat[] = [
+      { key: "recentAccuracy", values: { pct: 42 }, warn: true },
+      { key: "dueCards", values: { count: dueCount } },
+    ];
+    if (exam?.code) {
+      stats.push({
+        key: "nextExam",
+        values: { code: exam.code, count: daysLeft(exam.examDate) },
+        warn: true,
+      });
+    }
 
     return {
       todayFocus: {
@@ -1115,15 +1127,7 @@ export const mockDataProvider: DataProvider = {
             meta: "Khoảng 90 phút",
           },
         ],
-        stats: [
-          { label: "Độ chính xác quiz gần nhất", value: "42%", warn: true },
-          { label: "Thẻ đến hạn", value: `${dueCount} thẻ` },
-          {
-            label: `Kỳ thi ${exam.code}`,
-            value: `còn ${daysLeft(exam.examDate)} ngày`,
-            warn: true,
-          },
-        ],
+        stats,
       },
       deadlines,
       weeklyHours,
@@ -1410,36 +1414,33 @@ export const mockDataProvider: DataProvider = {
     const dueCount = flashcards.filter((f) => new Date(f.srs.dueAt) <= new Date()).length;
     return [
       {
-        id: "sug-cards",
-        kind: "due_cards",
-        title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
-        reason: "SM-2 đến hạn hôm nay, trễ nhất là 1 ngày.",
-        href: "/review/flashcards",
-        meta: "Khoảng 15 phút",
-      },
-      {
         id: "sug-gap-1",
         kind: "gap",
-        title: "Vá lộ trình hở: tiêu chuẩn chuỗi dương",
-        reason: "Độ chính xác 42% ở bài kiểm tra gần nhất, mức nghiêm trọng cao.",
-        href: "/lessons/lesson-c1-ch1",
-        meta: "Giải tích 2",
+        values: {
+          topic: "Chuỗi số dương: các tiêu chuẩn",
+          pct: 42,
+          severity: "high",
+          course: courseName("course-calc2"),
+        },
+        href: `/review/flashcards?course=course-calc2&topic=${encodeURIComponent("Chuỗi số dương")}`,
+      },
+      {
+        id: "sug-cards",
+        kind: "due_cards",
+        values: { count: dueCount, course: courseName("course-calc2") },
+        href: "/review/flashcards",
       },
       {
         id: "sug-quiz",
         kind: "retake_quiz",
-        title: "Làm lại kiểm tra: Đồ thị và duyệt",
-        reason: "Đã 4 ngày kể từ lần làm gần nhất, nhắc lại BFS và DFS.",
+        values: { quizTitle: "Đồ thị và duyệt", pct: 58, course: courseName("course-dsa") },
         href: "/quiz/quiz-c2-graph",
-        meta: "4 câu, khoảng 8 phút",
       },
       {
         id: "sug-task",
         kind: "task",
-        title: "Bài tập tuần 5 hạn trong 2 ngày",
-        reason: "Ưu tiên 4/5, bạn chưa bắt đầu.",
+        values: { taskTitle: "Bài tập tuần 5", count: 2, minutes: 90 },
         href: "/tasks",
-        meta: "Khoảng 90 phút",
       },
     ];
   },

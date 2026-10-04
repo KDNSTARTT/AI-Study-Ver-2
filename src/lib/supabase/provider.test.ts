@@ -583,7 +583,7 @@ describe("createSupabaseDataProvider — reads", () => {
     expect((await provider.getMaterials("c2")).map((m) => m.id)).toEqual(["m3"]);
   });
 
-  it("getReviewSuggestions surfaces open gaps ordered by accuracy", async () => {
+  it("getReviewSuggestions surfaces the worst open gap from real rows", async () => {
     const gapRow = (overrides: Row): Row => ({
       id: "g1",
       user_id: "u1",
@@ -601,7 +601,7 @@ describe("createSupabaseDataProvider — reads", () => {
       knowledge_gaps: [
         gapRow({ id: "g2", topic: "Hàm số", accuracy_pct: 60, severity: "medium" }),
         gapRow({ id: "g1", topic: "Tích phân", accuracy_pct: 35, severity: "high" }),
-        gapRow({ id: "g3", topic: "Đạo hàm", accuracy_pct: 20, status: "closed" }),
+        gapRow({ id: "g3", topic: "Đạo hàm", accuracy_pct: 20, status: "mastered" }),
       ],
       flashcards: [
         flashcardRow({ id: "f1", course_id: "c1" }),
@@ -610,15 +610,16 @@ describe("createSupabaseDataProvider — reads", () => {
     });
     const provider = createSupabaseDataProvider();
     const suggestions = await provider.getReviewSuggestions();
-    expect(suggestions).toHaveLength(2);
-    expect(suggestions[0].id).toBe("g1");
-    expect(suggestions[0].kind).toBe("gap");
-    expect(suggestions[0].title).toBe("Vá lỗ hổng: Tích phân");
-    expect(suggestions[0].meta).toBe("Toán giải tích");
-    expect(suggestions[0].href).toBe("/review/flashcards");
+    const gapSuggestion = suggestions.find((s) => s.kind === "gap");
+    expect(gapSuggestion).toEqual({
+      id: "g1",
+      kind: "gap",
+      values: { topic: "Tích phân", pct: 35, severity: "high", course: "Toán giải tích" },
+      href: `/review/flashcards?course=c1&topic=${encodeURIComponent("Tích phân")}`,
+    });
   });
 
-  it("getReviewSuggestions falls back to the course with the most due cards", async () => {
+  it("getReviewSuggestions surfaces due cards from real rows", async () => {
     setTables({
       profiles: [profileRow],
       courses: [
@@ -634,10 +635,80 @@ describe("createSupabaseDataProvider — reads", () => {
     });
     const provider = createSupabaseDataProvider();
     const suggestions = await provider.getReviewSuggestions();
-    expect(suggestions).toHaveLength(1);
-    expect(suggestions[0].id).toBe("due-c1");
-    expect(suggestions[0].title).toBe("Ôn 2 thẻ đến hạn");
-    expect(suggestions[0].meta).toBe("Toán giải tích");
+    expect(suggestions).toEqual([
+      {
+        id: "due-c1",
+        kind: "due_cards",
+        values: { count: 2, course: "Toán giải tích" },
+        href: "/review/flashcards",
+      },
+    ]);
+  });
+
+  it("getReviewSuggestions suggests retaking a quiz whose latest attempt was weak", async () => {
+    const quizRow = (id: string, title: string): Row => ({
+      id,
+      user_id: "u1",
+      course_id: "c1",
+      title,
+      questions: null,
+      source: "manual",
+      created_at: "2025-01-01T00:00:00.000Z",
+    });
+    setTables({
+      profiles: [profileRow],
+      courses: [courseRow({ id: "c1", name: "Toán giải tích" })],
+      quizzes: [quizRow("q1", "Quiz giới hạn"), quizRow("q2", "Quiz đạo hàm")],
+      quiz_attempts: [
+        attemptRow({ id: "a1", quiz_id: "q1", score_pct: 40, completed_at: localNoon(2) }),
+        attemptRow({ id: "a2", quiz_id: "q2", score_pct: 90, completed_at: localNoon(1) }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const suggestions = await provider.getReviewSuggestions();
+    expect(suggestions).toEqual([
+      {
+        id: "retake-q1",
+        kind: "retake_quiz",
+        values: { quizTitle: "Quiz giới hạn", pct: 40, course: "Toán giải tích" },
+        href: "/quiz/q1",
+      },
+    ]);
+  });
+
+  it("getReviewSuggestions flags a quiz untouched for a week as stale", async () => {
+    const quizRow: Row = {
+      id: "q1",
+      user_id: "u1",
+      course_id: "c1",
+      title: "Quiz giới hạn",
+      questions: null,
+      source: "manual",
+      created_at: "2025-01-01T00:00:00.000Z",
+    };
+    setTables({
+      profiles: [profileRow],
+      courses: [courseRow({ id: "c1", name: "Toán giải tích" })],
+      quizzes: [quizRow],
+      // Latest (and only) attempt: Dec 30 2024 noon, 8 days before NOW.
+      quiz_attempts: [attemptRow({ id: "a1", quiz_id: "q1", score_pct: 80, completed_at: localNoon(-6) })],
+    });
+    const provider = createSupabaseDataProvider();
+    const suggestions = await provider.getReviewSuggestions();
+    expect(suggestions).toEqual([
+      {
+        id: "stale-q1",
+        kind: "stale",
+        values: { quizTitle: "Quiz giới hạn", count: 8, course: "Toán giải tích" },
+        href: "/quiz/q1",
+      },
+    ]);
+  });
+
+  it("getReviewSuggestions stays empty without real data", async () => {
+    setTables({ profiles: [profileRow] });
+    const provider = createSupabaseDataProvider();
+    expect(await provider.getReviewSuggestions()).toEqual([]);
   });
 
   it("getProgress aggregates totals, weekly hours, trend order and course mastery", async () => {
@@ -787,8 +858,11 @@ describe("createSupabaseDataProvider — reads", () => {
     expect(altPlan.title).toBe("Làm bài tập Chương 3");
     expect(altPlan.meta).toBe("Khoảng 90 phút");
 
-    expect(board.todayFocus.stats.some((s) => s.value === "40%")).toBe(true);
-    expect(board.todayFocus.stats.some((s) => s.label === "Kỳ thi MATH201" && s.value === "còn 7 ngày")).toBe(true);
+    expect(board.todayFocus.stats).toEqual([
+      { key: "recentAccuracy", values: { pct: 40 }, warn: true },
+      { key: "dueCards", values: { count: 2 } },
+      { key: "nextExam", values: { code: "MATH201", count: 7 }, warn: true },
+    ]);
 
     expect(board.deadlines).toHaveLength(2);
     expect(board.deadlines[0]).toMatchObject({ kind: "task", title: "Nộp bài tập", daysLeft: 2 });
@@ -816,7 +890,10 @@ describe("createSupabaseDataProvider — reads", () => {
 
     expect(board.todayFocus.primary).toBeNull();
     expect(board.todayFocus.alternatives).toEqual([]);
-    expect(board.todayFocus.stats.map((s) => s.value)).toEqual(["—", "0 thẻ"]);
+    expect(board.todayFocus.stats).toEqual([
+      { key: "recentAccuracyEmpty", values: {} },
+      { key: "dueCards", values: { count: 0 } },
+    ]);
     expect(board.deadlines).toEqual([]);
     expect(board.weeklyHours.every((d) => d.hours === 0)).toBe(true);
     expect(board.completion).toEqual({ pct: 0, doneHours: 0, plannedHours: 0 });

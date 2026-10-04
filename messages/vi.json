@@ -78,7 +78,15 @@
     "fieldGoal": "Mục tiêu học tập",
     "fieldGoalPlaceholder": "Ví dụ: Nắm chắc chương 1 đến 4, đạt 7.5 trở lên.",
     "createCourse": "Tạo môn học",
-    "courseCreated": "Đã tạo môn học. Xem trong mục Môn học."
+    "courseCreated": "Đã tạo môn học. Xem trong mục Môn học.",
+    "recentAccuracyLabel": "Độ chính xác quiz gần nhất",
+    "recentAccuracyValue": "{pct}%",
+    "recentAccuracyEmptyLabel": "Độ chính xác quiz gần nhất",
+    "recentAccuracyEmptyValue": "Chưa có bài làm",
+    "dueCardsLabel": "Thẻ đến hạn",
+    "dueCardsValue": "{count} thẻ",
+    "nextExamLabel": "Kỳ thi {code}",
+    "nextExamValue": "còn {count} ngày"
   },
   "courses": {
     "title": "Môn học",
@@ -230,7 +238,9 @@
     "cancel": "Hủy",
     "actionFailed": "Không lưu được thay đổi, vui lòng thử lại.",
     "aiFailed": "AI tạo thẻ thất bại, vui lòng thử lại.",
-    "noAnalysis": "Bài học chưa có phân tích tài liệu để tạo thẻ."
+    "noAnalysis": "Bài học chưa có phân tích tài liệu để tạo thẻ.",
+    "filterEmptyTitle": "Chưa có thẻ nào cho chủ đề này",
+    "filterEmptyHint": "Chủ đề này đến từ quiz nên có thể chưa có thẻ ôn tập. Bạn có thể tạo thẻ từ bài học của môn này."
   },
   "quiz": {
     "backToCourse": "Về môn học",
@@ -291,12 +301,30 @@
     "gapsTitle": "Lỗ hổng kiến thức",
     "gapsEmpty": "Không có lỗ hổng nào đang mở",
     "gapsEmptyHint": "Làm quiz để phát hiện lỗ hổng, kết quả sẽ hiện ở đây.",
-    "gapLastSeen": "Gần nhất {count} ngày trước",
+    "gapLastSeen": "Gần nhất {count, plural, =0 {hôm nay} other {# ngày trước}}",
     "gapSeverityHigh": "Nghiêm trọng",
     "gapSeverityMedium": "Trung bình",
     "gapSeverityLow": "Nhẹ",
     "gapPractice": "Luyện chủ đề này",
-    "gapMaster": "Đã nắm"
+    "gapMaster": "Đã nắm",
+    "kindStale": "Nội dung lâu chưa ôn",
+    "gapTitle": "Vá lỗ hổng: {topic}",
+    "gapReason": "Độ chính xác {pct}%, mức nghiêm trọng {severity, select, high {cao} medium {trung bình} low {thấp}}.",
+    "gapMeta": "{course}",
+    "dueCardsTitle": "Ôn {count} thẻ đến hạn",
+    "dueCardsReason": "Nhóm thẻ đến hạn nhiều nhất của bạn.",
+    "dueCardsMeta": "{course}",
+    "retakeQuizTitle": "Làm lại kiểm tra: {quizTitle}",
+    "retakeQuizReason": "Lần gần nhất đạt {pct}%.",
+    "retakeQuizMeta": "{course}",
+    "staleTitle": "Ôn lại: {quizTitle}",
+    "staleReason": "Đã {count, plural, one {# ngày} other {# ngày}} kể từ lần làm gần nhất.",
+    "staleMeta": "{course}",
+    "taskTitle": "{taskTitle}",
+    "taskReason": "Hạn trong {count, plural, one {# ngày} other {# ngày}}.",
+    "taskMeta": "Khoảng {minutes} phút",
+    "suggestionsEmpty": "Chưa có gợi ý nào",
+    "suggestionsEmptyHint": "Làm quiz và ôn thẻ để nhận gợi ý."
   },
   "tasks": {
     "title": "Nhiệm vụ",

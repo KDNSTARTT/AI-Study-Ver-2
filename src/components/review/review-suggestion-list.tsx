@@ -2,6 +2,7 @@ import { useTranslations } from "next-intl";
 import {
   ArrowRight,
   Cards,
+  ClockClockwise,
   Exam,
   ListChecks,
   PuzzlePiece,
@@ -11,10 +12,13 @@ import type { ComponentType } from "react";
 
 import type { ReviewSuggestion } from "@/lib/types";
 
-const KIND_ICON: Record<ReviewSuggestion["kind"], ComponentType<{ size?: number; weight?: "fill" | "regular" }>> = {
+type IconComponent = ComponentType<{ size?: number; weight?: "fill" | "regular" }>;
+
+const KIND_ICON: Record<ReviewSuggestion["kind"], IconComponent> = {
   due_cards: Cards,
   gap: PuzzlePiece,
   retake_quiz: Exam,
+  stale: ClockClockwise,
   task: ListChecks,
 };
 
@@ -22,7 +26,34 @@ const KIND_LABEL_KEY: Record<ReviewSuggestion["kind"], string> = {
   due_cards: "kindDueCards",
   gap: "kindGap",
   retake_quiz: "kindRetakeQuiz",
+  stale: "kindStale",
   task: "kindTask",
+};
+
+// Suggestions carry data only; title/reason/meta render from the catalog
+// templates for the kind, with the suggestion's values interpolated.
+const KIND_TITLE_KEY: Record<ReviewSuggestion["kind"], string> = {
+  due_cards: "dueCardsTitle",
+  gap: "gapTitle",
+  retake_quiz: "retakeQuizTitle",
+  stale: "staleTitle",
+  task: "taskTitle",
+};
+
+const KIND_REASON_KEY: Record<ReviewSuggestion["kind"], string> = {
+  due_cards: "dueCardsReason",
+  gap: "gapReason",
+  retake_quiz: "retakeQuizReason",
+  stale: "staleReason",
+  task: "taskReason",
+};
+
+const KIND_META_KEY: Record<ReviewSuggestion["kind"], string> = {
+  due_cards: "dueCardsMeta",
+  gap: "gapMeta",
+  retake_quiz: "retakeQuizMeta",
+  stale: "staleMeta",
+  task: "taskMeta",
 };
 
 export default function ReviewSuggestionList({ suggestions }: { suggestions: ReviewSuggestion[] }) {
@@ -46,15 +77,15 @@ export default function ReviewSuggestionList({ suggestions }: { suggestions: Rev
                 {t(KIND_LABEL_KEY[suggestion.kind])}
               </span>
               <span className="text-ink mt-0.5 block truncate text-[14px] font-extrabold">
-                {suggestion.title}
+                {t(KIND_TITLE_KEY[suggestion.kind], suggestion.values)}
               </span>
               <span className="text-muted mt-0.5 block text-[12.5px] font-semibold">
-                {suggestion.reason}
+                {t(KIND_REASON_KEY[suggestion.kind], suggestion.values)}
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-2 pt-1">
               <span className="text-muted text-[12px] font-bold whitespace-nowrap">
-                {suggestion.meta}
+                {t(KIND_META_KEY[suggestion.kind], suggestion.values)}
               </span>
               <ArrowRight
                 size={15}
