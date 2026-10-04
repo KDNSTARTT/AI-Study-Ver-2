@@ -90,7 +90,12 @@ export async function submitQuizAttemptAction(
     const quiz = await provider.getQuiz(id);
     const perQuestion = quiz.questions.map((question, index) => {
       const given = answers[index] ?? "";
-      return { questionId: question.id, given, correct: isAnswerCorrect(question, given) };
+      return {
+        questionId: question.id,
+        given,
+        correct: isAnswerCorrect(question, given),
+        topic: question.topic,
+      };
     });
     const correctCount = perQuestion.filter((item) => item.correct).length;
     const totalCount = quiz.questions.length;
@@ -104,6 +109,17 @@ export async function submitQuizAttemptAction(
       totalCount,
       perQuestion,
     });
+    try {
+      // The attempt is already recorded (append-only); gap recomputation is
+      // derived-data maintenance and must not turn a saved attempt into a
+      // submit failure.
+      await provider.recomputeGaps(quiz.courseId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(
+        `[submitQuizAttemptAction] gap recompute failed for course ${quiz.courseId}: ${message}`,
+      );
+    }
     revalidatePath(`/quiz/${id}`);
     return { ok: true, attempt };
   } catch {

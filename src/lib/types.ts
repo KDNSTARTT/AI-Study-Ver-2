@@ -136,7 +136,8 @@ export interface QuizAttempt {
   scorePct: number;
   correctCount: number;
   totalCount: number;
-  perQuestion: { questionId: string; given: string; correct: boolean }[];
+  /** topic is always present; legacy rows lack it and the gap engine skips them */
+  perQuestion: { questionId: string; given: string; correct: boolean; topic?: string }[];
   completedAt: string;
 }
 

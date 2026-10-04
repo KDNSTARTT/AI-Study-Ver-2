@@ -2,16 +2,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { submitQuizAttemptAction, updateQuizQuestionsAction } from "./quiz";
 
-const { getQuiz, updateQuiz, insertQuizAttempt } = vi.hoisted(() => ({
+const { getQuiz, updateQuiz, insertQuizAttempt, recomputeGaps } = vi.hoisted(() => ({
   getQuiz: vi.fn(),
   updateQuiz: vi.fn(),
   insertQuizAttempt: vi.fn(),
+  recomputeGaps: vi.fn(),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 vi.mock("@/lib/data-provider", () => ({
-  getDataProvider: () => ({ getQuiz, updateQuiz, insertQuizAttempt }),
+  getDataProvider: () => ({ getQuiz, updateQuiz, insertQuizAttempt, recomputeGaps }),
 }));
 
 const QUIZ = {
@@ -91,6 +92,7 @@ describe("submitQuizAttemptAction", () => {
       perQuestion: [],
       completedAt: "2025-01-08T10:00:00.000Z",
     });
+    recomputeGaps.mockResolvedValue(undefined);
   });
 
   it("scores the answers server-side and records the attempt", async () => {
@@ -109,11 +111,31 @@ describe("submitQuizAttemptAction", () => {
       correctCount: 2,
       totalCount: 3,
       perQuestion: [
-        { questionId: "qa", given: "0", correct: true },
-        { questionId: "qb", given: "false", correct: false },
-        { questionId: "qc", given: "2", correct: true },
+        { questionId: "qa", given: "0", correct: true, topic: "t" },
+        { questionId: "qb", given: "false", correct: false, topic: "t" },
+        { questionId: "qc", given: "2", correct: true, topic: "t" },
       ],
     });
+  });
+
+  it("recomputes the course gaps after the attempt is recorded", async () => {
+    await submitQuizAttemptAction("quiz-1", ["0", "false", "2"]);
+
+    expect(recomputeGaps).toHaveBeenCalledWith("c1");
+    expect(insertQuizAttempt.mock.invocationCallOrder[0]).toBeLessThan(
+      recomputeGaps.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("still returns the attempt when the gap recompute fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    recomputeGaps.mockRejectedValue(new Error("boom"));
+
+    const result = await submitQuizAttemptAction("quiz-1", ["0", "false", "2"]);
+
+    expect(result).toEqual({ ok: true, attempt: expect.objectContaining({ id: "attempt-1" }) });
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
   });
 
   it("scores null answers as incorrect", async () => {

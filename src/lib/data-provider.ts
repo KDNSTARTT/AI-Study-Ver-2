@@ -115,6 +115,14 @@ export interface DataProvider {
     totalCount: number;
     perQuestion: QuizAttempt["perQuestion"];
   }): Promise<QuizAttempt>;
+  /**
+   * Recomputes one course's knowledge gaps from its quiz attempts (rule-based,
+   * no AI): upserts one row per (course, topic) keyed on the unique
+   * (user_id, course_id, topic) index, auto-closes an open gap whose accuracy
+   * recovered (>= 70%) and reopens a mastered gap that regressed.
+   * knowledge_gaps is the only mutable derived table.
+   */
+  recomputeGaps(courseId: string): Promise<void>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;
   getTasks(): Promise<Task[]>;
   /** mock mutation: flips a task status in memory (lost on server restart) */

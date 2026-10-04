@@ -40,6 +40,10 @@ interface Builder {
   limit(n: number): Builder;
   maybeSingle(): Builder;
   insert(values: Record<string, unknown> | Record<string, unknown>[]): Builder;
+  upsert(
+    values: Record<string, unknown> | Record<string, unknown>[],
+    opts?: { onConflict?: string },
+  ): Builder;
   delete(): Builder;
   update(values: Record<string, unknown>): Builder;
   then<R>(res: (v: QueryResult) => R, rej: (e: unknown) => R): Promise<R>;
@@ -68,6 +72,8 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
     let single = false;
     let insertValues: Record<string, unknown> | Record<string, unknown>[] | null = null;
     let updateValues: Record<string, unknown> | null = null;
+    let upsertValues: Record<string, unknown> | Record<string, unknown>[] | null = null;
+    let upsertConflict: string[] = [];
     let insertCount = 0;
   let deleteMode = false;
 
@@ -101,6 +107,21 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
         return single
           ? { data: matched[0] ? { ...matched[0], ...updateValues } : null, error: null }
           : { data: matched.map((r) => ({ ...r, ...updateValues })), error: null };
+      }
+      if (upsertValues) {
+        // one row per conflict key: matched rows merge in place, the rest insert
+        const list = Array.isArray(upsertValues) ? upsertValues : [upsertValues];
+        for (const values of list) {
+          const idx = all.findIndex((r) => upsertConflict.every((col) => r[col] === values[col]));
+          if (idx >= 0) {
+            all[idx] = { ...all[idx], ...values };
+          } else {
+            insertCount += 1;
+            all.push({ ...values, id: `${table}-${insertCount}` });
+          }
+        }
+        tables[table] = all;
+        return { data: null, error: null };
       }
       if (deleteMode) {
         const matched = all.filter((r) => filters.every((f) => f.pass(r[f.col])));
@@ -148,6 +169,11 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
       },
       insert: (values) => {
         insertValues = values;
+        return builder;
+      },
+      upsert: (values, opts) => {
+        upsertValues = values;
+        upsertConflict = (opts?.onConflict ?? "").split(",").map((col) => col.trim());
         return builder;
       },
       update: (values) => {
@@ -1471,5 +1497,156 @@ describe("createSupabaseDataProvider — quiz writes", () => {
     expect(inserted.total_count).toBe(3);
     expect(attempt.scorePct).toBe(67);
     expect(attempt.perQuestion).toHaveLength(3);
+  });
+});
+
+describe("createSupabaseDataProvider — recomputeGaps", () => {
+  const gapRow = (overrides: Row): Row => ({
+    id: "g1",
+    user_id: "u1",
+    course_id: "c1",
+    topic: "Tích phân",
+    accuracy_pct: 35,
+    severity: "high",
+    status: "open",
+    last_seen_at: "2025-01-05T00:00:00.000Z",
+    ...overrides,
+  });
+
+  const attemptWith = (perQuestion: Row[], overrides: Row = {}): Row =>
+    attemptRow({ id: "a1", per_question: perQuestion, ...overrides });
+
+  it("inserts open gaps from wrong answers, skipping empty/missing topics and other courses", async () => {
+    setTables({
+      quiz_attempts: [
+        attemptWith([
+          { questionId: "qa", given: "1", correct: false, topic: "Tích phân" },
+          { questionId: "qb", given: "", correct: false, topic: "   " },
+          { questionId: "qc", given: "2", correct: false }, // legacy: no topic
+        ]),
+        attemptRow({
+          id: "a2",
+          course_id: "c2",
+          per_question: [{ questionId: "qz", given: "1", correct: false, topic: "Khác" }],
+        }),
+      ],
+      knowledge_gaps: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recomputeGaps("c1");
+
+    const gaps = (state.tables as Record<string, Row[]>).knowledge_gaps;
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({
+      user_id: "u1",
+      course_id: "c1",
+      topic: "Tích phân",
+      accuracy_pct: 0,
+      severity: "high",
+      status: "open",
+      last_seen_at: localNoon(2),
+    });
+  });
+
+  it("auto-closes an open gap that recovered, keeping the row and updating its evidence", async () => {
+    setTables({
+      quiz_attempts: [
+        attemptWith([
+          { questionId: "qa", given: "0", correct: true, topic: "Tích phân" },
+          { questionId: "qb", given: "0", correct: true, topic: "Tích phân" },
+        ]),
+      ],
+      knowledge_gaps: [gapRow({ accuracy_pct: 35 })],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recomputeGaps("c1");
+
+    const gaps = (state.tables as Record<string, Row[]>).knowledge_gaps;
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({
+      topic: "Tích phân",
+      accuracy_pct: 100,
+      severity: "low",
+      status: "mastered",
+      last_seen_at: localNoon(2),
+    });
+  });
+
+  it("reopens a mastered gap whose accuracy fell below the threshold", async () => {
+    setTables({
+      quiz_attempts: [
+        attemptWith([{ questionId: "qa", given: "1", correct: false, topic: "Tích phân" }]),
+      ],
+      knowledge_gaps: [gapRow({ accuracy_pct: 90, severity: "low", status: "mastered" })],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recomputeGaps("c1");
+
+    expect(rowAt("knowledge_gaps", 0)).toMatchObject({
+      accuracy_pct: 0,
+      severity: "high",
+      status: "open",
+    });
+  });
+
+  it("creates no row for a passing topic that has no gap yet", async () => {
+    setTables({
+      quiz_attempts: [
+        attemptWith([
+          { questionId: "qa", given: "0", correct: true, topic: "Đạo hàm" },
+          { questionId: "qb", given: "0", correct: true, topic: "Đạo hàm" },
+        ]),
+      ],
+      knowledge_gaps: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recomputeGaps("c1");
+
+    expect((state.tables as Record<string, Row[]>).knowledge_gaps).toHaveLength(0);
+  });
+
+  it("windows the most recent 20 answers per topic", async () => {
+    const wrong = Array.from({ length: 20 }, (_, i) => ({
+      questionId: `q${i}`,
+      given: "1",
+      correct: false,
+      topic: "Tích phân",
+    }));
+    setTables({
+      quiz_attempts: [
+        attemptWith(wrong, { completed_at: localNoon(1) }),
+        attemptWith(
+          [{ questionId: "qz", given: "0", correct: true, topic: "Tích phân" }],
+          { id: "a2", completed_at: localNoon(2) },
+        ),
+      ],
+      knowledge_gaps: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recomputeGaps("c1");
+
+    // 21 answers, window keeps the newest 20: 1 correct + 19 wrong.
+    expect(rowAt("knowledge_gaps", 0)).toMatchObject({
+      accuracy_pct: 5,
+      status: "open",
+      last_seen_at: localNoon(2),
+    });
+  });
+
+  it("writes nothing when no attempt carries topics", async () => {
+    setTables({
+      quiz_attempts: [attemptWith([{ questionId: "qa", given: "1", correct: false }])],
+      knowledge_gaps: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recomputeGaps("c1");
+
+    expect((state.tables as Record<string, Row[]>).knowledge_gaps).toHaveLength(0);
   });
 });

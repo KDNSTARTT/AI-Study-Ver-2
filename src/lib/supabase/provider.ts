@@ -8,6 +8,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
+import { deriveGaps } from "../gaps";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
 import {
@@ -569,6 +570,31 @@ export function createSupabaseDataProvider(): DataProvider {
       ) as QuizAttemptRow | null;
       if (!row) throw new Error("insertQuizAttempt failed");
       return toQuizAttempt(row);
+    },
+
+    async recomputeGaps(courseId: string): Promise<void> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const [attemptData, gapData] = await Promise.all([
+        supabase.from("quiz_attempts").select("*").eq("course_id", courseId),
+        supabase.from("knowledge_gaps").select("*").eq("course_id", courseId),
+      ]);
+      const candidates = deriveGaps(rows<QuizAttemptRow>(attemptData).map(toQuizAttempt), {
+        existing: rows<KnowledgeGapRow>(gapData).map(toKnowledgeGap),
+      });
+      if (candidates.length === 0) return;
+      await supabase.from("knowledge_gaps").upsert(
+        candidates.map((candidate) => ({
+          user_id: userId,
+          course_id: candidate.courseId,
+          topic: candidate.topic,
+          accuracy_pct: candidate.accuracyPct,
+          severity: candidate.severity,
+          status: candidate.status,
+          last_seen_at: candidate.lastSeenAt,
+        })),
+        { onConflict: "user_id,course_id,topic" },
+      );
     },
 
     async getReviewSuggestions(): Promise<ReviewSuggestion[]> {

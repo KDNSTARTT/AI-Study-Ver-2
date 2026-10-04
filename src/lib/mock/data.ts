@@ -4,6 +4,7 @@
 
 import type { DataProvider } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
+import { deriveGaps } from "../gaps";
 import type {
   Course,
   DashboardData,
@@ -992,6 +993,9 @@ let userMaterialCount = 0;
 let userLessonCount = 0;
 let userCardCount = 0;
 let userQuizCount = 0;
+let userGapCount = 0;
+/** attempts recorded this session; feeds recomputeGaps (lost on server restart) */
+const userQuizAttempts: QuizAttempt[] = [];
 
 const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-calc2": 42,
@@ -1367,7 +1371,28 @@ export const mockDataProvider: DataProvider = {
       perQuestion: input.perQuestion,
       completedAt: new Date().toISOString(),
     };
+    userQuizAttempts.push(attempt);
     return attempt;
+  },
+
+  async recomputeGaps(courseId: string): Promise<void> {
+    const candidates = deriveGaps(
+      userQuizAttempts.filter((attempt) => attempt.courseId === courseId),
+      { existing: knowledgeGaps },
+    );
+    for (const candidate of candidates) {
+      const row = knowledgeGaps.find(
+        (gap) => gap.courseId === candidate.courseId && gap.topic === candidate.topic,
+      );
+      if (row) {
+        row.accuracyPct = candidate.accuracyPct;
+        row.severity = candidate.severity;
+        row.status = candidate.status;
+        row.lastSeenAt = candidate.lastSeenAt;
+      } else {
+        knowledgeGaps.push({ id: `gap-user-${++userGapCount}`, ...candidate });
+      }
+    }
   },
 
   async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
