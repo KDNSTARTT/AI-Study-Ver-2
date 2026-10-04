@@ -30,7 +30,7 @@ export default async function TasksPage() {
   });
 
   return (
-    <div className="mx-auto max-w-[860px]">
+    <div>
       <PageHeader
         title={t("title")}
         subtitle={t("subtitle")}

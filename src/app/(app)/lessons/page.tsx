@@ -25,7 +25,7 @@ export default async function LessonsPage() {
     .sort((a, b) => b.lesson.createdAt.localeCompare(a.lesson.createdAt));
 
   return (
-    <div className="mx-auto max-w-[860px]">
+    <div>
       <PageHeader
         title={t("title")}
         subtitle={t("subtitle")}
