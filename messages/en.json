@@ -334,7 +334,7 @@
     "gapActionFailed": "Could not generate content, please try again.",
     "kindStale": "Stale content",
     "gapTitle": "Fix the gap: {topic}",
-    "gapReason": "Accuracy {pct}%, severity {severity, select, high {high} medium {medium} low {low}}.",
+    "gapReason": "Accuracy {pct}%, severity {severity, select, high {high} medium {medium} low {low} other {unknown}}.",
     "gapMeta": "{course}",
     "dueCardsTitle": "{count, plural, one {Review # due card} other {Review # due cards}}",
     "dueCardsReason": "The course with the most cards due right now.",

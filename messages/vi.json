@@ -334,7 +334,7 @@
     "gapActionFailed": "Không tạo được nội dung, vui lòng thử lại.",
     "kindStale": "Nội dung lâu chưa ôn",
     "gapTitle": "Vá lỗ hổng: {topic}",
-    "gapReason": "Độ chính xác {pct}%, mức nghiêm trọng {severity, select, high {cao} medium {trung bình} low {thấp}}.",
+    "gapReason": "Độ chính xác {pct}%, mức nghiêm trọng {severity, select, high {cao} medium {trung bình} low {thấp} other {không rõ}}.",
     "gapMeta": "{course}",
     "dueCardsTitle": "Ôn {count} thẻ đến hạn",
     "dueCardsReason": "Nhóm thẻ đến hạn nhiều nhất của bạn.",

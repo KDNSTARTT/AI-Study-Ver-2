@@ -8,6 +8,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
+import { parse } from "@formatjs/icu-messageformat-parser";
 import { describe, expect, it } from "vitest";
 
 const ROOT = process.cwd();
@@ -129,6 +130,23 @@ describe("message catalogs", () => {
       for (const [ns, entries] of Object.entries(catalog)) {
         for (const [key, value] of Object.entries(entries)) {
           expect(String(value), `${locale}.${ns}.${key}`).not.toContain("—");
+        }
+      }
+    }
+  });
+
+  it("every message parses as valid ICU (a broken message renders the raw key)", () => {
+    // `review.gapReason` used an ICU `select` with no `other`
+    // clause, so next-intl threw INVALID_MESSAGE and the Review suggestion
+    // rendered the literal key "review.gapReason". The key-existence sweep
+    // above cannot see this — only a live render or a real parse does.
+    for (const [locale, catalog] of Object.entries({ vi, en })) {
+      for (const [ns, entries] of Object.entries(catalog)) {
+        for (const [key, value] of Object.entries(entries)) {
+          expect(
+            () => parse(String(value)),
+            `${locale}.${ns}.${key} is not valid ICU`,
+          ).not.toThrow();
         }
       }
     }
