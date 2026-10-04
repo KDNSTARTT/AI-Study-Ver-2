@@ -1437,10 +1437,10 @@ export const mockDataProvider: DataProvider = {
         href: "/quiz/quiz-c2-graph",
       },
       {
-        id: "sug-task",
-        kind: "task",
-        values: { taskTitle: "Bài tập tuần 5", count: 2, minutes: 90 },
-        href: "/tasks",
+        id: "sug-stale",
+        kind: "stale",
+        values: { quizTitle: "Chuỗi số", count: 8, course: courseName("course-calc2") },
+        href: "/quiz/quiz-c1-ch1",
       },
     ];
   },

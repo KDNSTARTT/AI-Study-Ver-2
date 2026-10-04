@@ -6,9 +6,7 @@ import ReviewSuggestionList from "@/components/review/review-suggestion-list";
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
 import { getDataProvider } from "@/lib/data-provider";
-import type { GapSeverity } from "@/lib/types";
-
-const SEVERITY_ORDER: Record<GapSeverity, number> = { high: 0, medium: 1, low: 2 };
+import { SEVERITY_ORDER } from "@/lib/gaps";
 
 export default async function ReviewPage() {
   const provider = getDataProvider();

@@ -8,7 +8,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
-import { deriveGaps, GAP_ACCURACY_THRESHOLD } from "../gaps";
+import { deriveGaps, GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "../gaps";
 import { scoreFocus } from "../focus";
 import { minutesFromElapsed } from "../sessions";
 import { applyRating } from "../srs";
@@ -46,7 +46,6 @@ import type {
   DeadlineItem,
   DayHours,
   Flashcard,
-  GapSeverity,
   KnowledgeGap,
   Lesson,
   Material,
@@ -669,11 +668,10 @@ export function createSupabaseDataProvider(): DataProvider {
       const courseOf = (courseId: string) => courseNames.get(courseId) ?? courseId;
 
       const suggestions: ReviewSuggestion[] = [];
-      const severityRank: Record<GapSeverity, number> = { high: 0, medium: 1, low: 2 };
 
       // Worst open gap: highest severity, then lowest accuracy.
       const [topGap] = [...gaps].sort(
-        (a, b) => severityRank[a.severity] - severityRank[b.severity] || a.accuracyPct - b.accuracyPct,
+        (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.accuracyPct - b.accuracyPct,
       );
       if (topGap) {
         suggestions.push({

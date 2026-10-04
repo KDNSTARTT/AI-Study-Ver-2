@@ -34,7 +34,9 @@ function severityFor(accuracyPct: number): GapSeverity {
   return "low";
 }
 
-const SEVERITY_ORDER: Record<GapSeverity, number> = { high: 0, medium: 1, low: 2 };
+/** Worst-first severity ranking (high 0 → low 2), the one shared ordering for
+ * gap sorting across the gap engine, Today's Focus and the Review screen. */
+export const SEVERITY_ORDER: Record<GapSeverity, number> = { high: 0, medium: 1, low: 2 };
 
 interface TopicStats {
   courseId: string;

@@ -1,5 +1,5 @@
 import type { FocusAction, FocusActionKey, FocusStat, GapSeverity, KnowledgeGap, PlanActivity } from "./types";
-import { GAP_ACCURACY_THRESHOLD } from "./gaps";
+import { GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "./gaps";
 
 /**
  * The Today's Focus scoring rule (pure, unit-tested, no AI): every real signal
@@ -61,7 +61,6 @@ function daysBetween(base: Date, targetIso: string): number {
 }
 
 const SEVERITY_BASE: Record<GapSeverity, number> = { high: 60, medium: 45, low: 30 };
-const SEVERITY_ORDER: Record<GapSeverity, number> = { high: 0, medium: 1, low: 2 };
 /** Fixed tiebreak order for equal scores. */
 const KEY_ORDER: FocusActionKey[] = ["fixGap", "reviewDueCards", "examPrep", "nextTask", "plannedEntry"];
 
