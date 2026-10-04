@@ -54,10 +54,23 @@ export interface LessonOutline {
 }
 
 /** Flashcards come from the analysis plus the lesson outline (plan decision), keeping prompts small. */
-export function buildFlashcardsMessages(analysis: AnalysisResult, lesson: LessonOutline): {
+export function buildFlashcardsMessages(
+  analysis: AnalysisResult,
+  lesson: LessonOutline,
+  options?: { topic?: string },
+): {
   system: string;
   user: string;
 } {
+  const topic = options?.topic?.trim();
+  // Topic-scoped variant (gap generation): constrain the scope and pin the
+  // card topic so "practice this topic" filters find the new deck.
+  const scope = topic
+    ? [
+        `Generate cards for the single weak topic "${topic}" ONLY; do not cover the rest of the lesson.`,
+        `Set every card's "topic" exactly to "${topic}" and produce 8-12 cards.`,
+      ]
+    : [];
   return {
     system: [
       "You create study flashcards for university students from a course-material analysis and the lesson outline built from it, and reply with a single JSON object and nothing else.",
@@ -69,16 +82,29 @@ export function buildFlashcardsMessages(analysis: AnalysisResult, lesson: Lesson
       "Cover every section of the lesson; base every card on the provided analysis and do not invent facts beyond it.",
       "Do not repeat the same question; vary the cards across sections.",
       "Write every value in the same language as the analysis content.",
+      ...scope,
     ].join("\n"),
     user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
   };
 }
 
 /** The quiz comes from the analysis plus the lesson outline (same input as flashcards). */
-export function buildQuizMessages(analysis: AnalysisResult, lesson: LessonOutline): {
+export function buildQuizMessages(
+  analysis: AnalysisResult,
+  lesson: LessonOutline,
+  options?: { topic?: string },
+): {
   system: string;
   user: string;
 } {
+  const topic = options?.topic?.trim();
+  // Topic-scoped variant (gap generation): fewer questions, all on the topic.
+  const scope = topic
+    ? [
+        `Generate questions for the single weak topic "${topic}" ONLY; do not cover the rest of the lesson.`,
+        'Set every question\'s "topic" exactly to "' + topic + '" and produce 4-6 questions.',
+      ]
+    : [];
   return {
     system: [
       "You create a practice quiz for university students from a course-material analysis and the lesson outline built from it, and reply with a single JSON object and nothing else.",
@@ -90,6 +116,7 @@ export function buildQuizMessages(analysis: AnalysisResult, lesson: LessonOutlin
       '  - {"type": "fill", "prompt": statement with ___ for the blank, "acceptedAnswers": array of 1-4 acceptable answers, "explanation", "topic"}',
       "Use each of the three types at least once when the material allows; base every question on the provided analysis and outline and do not invent facts beyond them.",
       "Write every value in the same language as the analysis content.",
+      ...scope,
     ].join("\n"),
     user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
   };

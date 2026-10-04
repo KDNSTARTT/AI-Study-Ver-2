@@ -1800,6 +1800,14 @@ describe("createSupabaseDataProvider — knowledge gaps", () => {
     expect(onlyC1.map((gap) => gap.id)).toEqual(["g1", "g2", "g3"]);
   });
 
+  it("getGap returns the mapped gap or null when missing", async () => {
+    setTables({ knowledge_gaps: [gapRow({})] });
+    const provider = createSupabaseDataProvider();
+
+    expect(await provider.getGap("g1")).toMatchObject({ id: "g1", topic: "Tích phân" });
+    expect(await provider.getGap("missing")).toBeNull();
+  });
+
   it("setGapStatus flips the status of the matching gap", async () => {
     setTables({ knowledge_gaps: [gapRow({ status: "open" })] });
     const provider = createSupabaseDataProvider();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { deriveGaps, GAP_ACCURACY_THRESHOLD, GAP_ANSWER_WINDOW } from "./gaps";
-import type { KnowledgeGap, QuizAttempt } from "./types";
+import { deriveGaps, findGapSource, GAP_ACCURACY_THRESHOLD, GAP_ANSWER_WINDOW } from "./gaps";
+import type { KnowledgeGap, MaterialAnalysis, QuizAttempt } from "./types";
 
 type AttemptInput = Pick<QuizAttempt, "courseId" | "completedAt" | "perQuestion">;
 
@@ -246,5 +246,101 @@ describe("deriveGaps", () => {
 
   it("returns nothing without attempts", () => {
     expect(deriveGaps([])).toEqual([]);
+  });
+});
+
+describe("findGapSource", () => {
+  const material = (id: string, status: "pending" | "processing" | "analyzed" | "error" = "analyzed") => ({
+    id,
+    status,
+  });
+
+  const analysis = (materialId: string, overrides: Partial<MaterialAnalysis> = {}): MaterialAnalysis => ({
+    id: `ma-${materialId}`,
+    materialId,
+    summary: "Tóm tắt",
+    topics: ["Chuỗi số dương", "Tiêu chuẩn hội tụ"],
+    keyConcepts: ["Tiêu chuẩn so sánh"],
+    keywords: [],
+    reviewQuestions: [],
+    generatedAt: "2026-10-01T09:00:00.000Z",
+    ...overrides,
+  });
+
+  it("matches an analyzed material whose analysis topic equals the gap topic", () => {
+    const match = findGapSource({
+      topic: "Chuỗi số dương",
+      materials: [material("m1")],
+      analyses: [analysis("m1")],
+    });
+
+    expect(match).toEqual({ materialId: "m1", analysis: analysis("m1") });
+  });
+
+  it("matches by close prefix in either direction, case-insensitively", () => {
+    expect(
+      findGapSource({
+        topic: "Chuỗi số dương: các tiêu chuẩn",
+        materials: [material("m1")],
+        analyses: [analysis("m1")],
+      })?.materialId,
+    ).toBe("m1");
+
+    expect(
+      findGapSource({
+        topic: "chuỗi số",
+        materials: [material("m1")],
+        analyses: [analysis("m1")],
+      })?.materialId,
+    ).toBe("m1");
+  });
+
+  it("matches key concepts as well as topics", () => {
+    const match = findGapSource({
+      topic: "tiêu chuẩn so sánh",
+      materials: [material("m1")],
+      analyses: [analysis("m1", { topics: [] })],
+    });
+
+    expect(match?.materialId).toBe("m1");
+  });
+
+  it("skips materials that are not analyzed or lack an analysis", () => {
+    expect(
+      findGapSource({
+        topic: "Chuỗi số dương",
+        materials: [material("m1", "pending"), material("m2", "error")],
+        analyses: [analysis("m1"), analysis("m2")],
+      }),
+    ).toBeNull();
+
+    expect(
+      findGapSource({
+        topic: "Chuỗi số dương",
+        materials: [material("m1")],
+        analyses: [],
+      }),
+    ).toBeNull();
+  });
+
+  it("returns the first matching material in input order", () => {
+    const match = findGapSource({
+      topic: "Chuỗi số dương",
+      materials: [material("m2"), material("m1")],
+      analyses: [analysis("m1"), analysis("m2")],
+    });
+
+    expect(match?.materialId).toBe("m2");
+  });
+
+  it("returns null without a match or an empty topic", () => {
+    expect(
+      findGapSource({
+        topic: "Đạo hàm riêng",
+        materials: [material("m1")],
+        analyses: [analysis("m1")],
+      }),
+    ).toBeNull();
+    expect(findGapSource({ topic: "   ", materials: [material("m1")], analyses: [analysis("m1")] })).toBeNull();
   });
 });

@@ -261,7 +261,7 @@ const analyses = new Map<string, MaterialAnalysis>(
       materialId: "mat-c1-ch1",
       summary:
         "Chương 1 giới thiệu chuỗi số, tính hội tụ và tiêu chuẩn so sánh, kèm ví dụ tính tổng và xét hội tụ.",
-      topics: ["Định nghĩa chuỗi số", "Chuỗi hình học", "Tiêu chuẩn so sánh"],
+      topics: ["Chuỗi số dương", "Chuỗi hình học", "Tiêu chuẩn so sánh"],
       keyConcepts: [
         "Giới hạn của dãy tổng riêng quyết định tính hội tụ",
         "Chuỗi hình học hội tụ khi |q| < 1",
@@ -1384,6 +1384,10 @@ export const mockDataProvider: DataProvider = {
     return knowledgeGaps
       .filter((gap) => !courseId || gap.courseId === courseId)
       .sort((a, b) => a.accuracyPct - b.accuracyPct);
+  },
+
+  async getGap(gapId: string): Promise<KnowledgeGap | null> {
+    return knowledgeGaps.find((gap) => gap.id === gapId) ?? null;
   },
 
   async setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void> {

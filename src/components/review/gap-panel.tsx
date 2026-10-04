@@ -4,9 +4,15 @@ import { CheckCircle } from "@phosphor-icons/react/dist/ssr";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { useTransition } from "react";
 
-import { setGapStatusAction } from "@/lib/actions/gaps";
+import {
+  generateCardsFromGapAction,
+  generateQuizFromGapAction,
+  setGapStatusAction,
+  type GenerateFromGapError,
+} from "@/lib/actions/gaps";
 import { daysUntil } from "@/lib/dates";
 import type { KnowledgeGap } from "@/lib/types";
 import { EmptyState } from "@/components/ui/state-blocks";
@@ -24,6 +30,14 @@ const SEVERITY_KEY: Record<KnowledgeGap["severity"], string> = {
   low: "gapSeverityLow",
 };
 
+const ERROR_KEY: Record<GenerateFromGapError, string> = {
+  noSource: "gapNoSource",
+  cardsExist: "gapCardsExist",
+  quizExists: "gapQuizExists",
+  aiFailed: "gapAiFailed",
+  unknown: "gapActionFailed",
+};
+
 const ACTION_PRIMARY =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--r-btn)] px-2.5 py-1.5 text-[12px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft bg-primary-soft text-primary hover:bg-primary-soft/80 disabled:cursor-default disabled:opacity-60";
 const ACTION_SECONDARY =
@@ -39,11 +53,31 @@ export default function GapPanel({
   const t = useTranslations("review");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const [busy, setBusy] = useState<{ gapId: string; kind: "cards" | "quiz" } | null>(null);
+  const [error, setError] = useState<{ gapId: string; key: string } | null>(null);
 
   function master(gapId: string) {
     if (pending) return;
     startTransition(async () => {
       await setGapStatusAction(gapId, "mastered");
+      router.refresh();
+    });
+  }
+
+  function generate(gapId: string, kind: "cards" | "quiz") {
+    if (pending) return;
+    setBusy({ gapId, kind });
+    setError(null);
+    startTransition(async () => {
+      const result =
+        kind === "cards"
+          ? await generateCardsFromGapAction(gapId)
+          : await generateQuizFromGapAction(gapId);
+      setBusy(null);
+      if (!result.ok) {
+        setError({ gapId, key: ERROR_KEY[result.error] });
+        return;
+      }
       router.refresh();
     });
   }
@@ -107,11 +141,34 @@ export default function GapPanel({
                     type="button"
                     className={ACTION_SECONDARY}
                     disabled={pending}
+                    onClick={() => generate(gap.id, "cards")}
+                  >
+                    {busy?.gapId === gap.id && busy.kind === "cards"
+                      ? t("gapGenerating")
+                      : t("gapGenerateCards")}
+                  </button>
+                  <button
+                    type="button"
+                    className={ACTION_SECONDARY}
+                    disabled={pending}
+                    onClick={() => generate(gap.id, "quiz")}
+                  >
+                    {busy?.gapId === gap.id && busy.kind === "quiz"
+                      ? t("gapGenerating")
+                      : t("gapGenerateQuiz")}
+                  </button>
+                  <button
+                    type="button"
+                    className={ACTION_SECONDARY}
+                    disabled={pending}
                     onClick={() => master(gap.id)}
                   >
                     {t("gapMaster")}
                   </button>
                 </div>
+                {error?.gapId === gap.id && (
+                  <p className="text-red mt-2 text-[12px] font-bold">{t(error.key)}</p>
+                )}
               </div>
             );
           })}

@@ -1,5 +1,6 @@
 import { Cards } from "@phosphor-icons/react/dist/ssr";
 import { getTranslations } from "next-intl/server";
+import Link from "next/link";
 
 import FlashcardReview from "@/components/flashcards/flashcard-review";
 import PageHeader from "@/components/ui/page-header";
@@ -38,11 +39,18 @@ export default async function FlashcardsPage({
       {filtered.length === 0 ? (
         <section className="card">
           {topicFilter ? (
-            <EmptyState
-              title={t("filterEmptyTitle")}
-              hint={t("filterEmptyHint")}
-              icon={<Cards size={26} aria-hidden />}
-            />
+            <div className="flex flex-col items-center gap-3">
+              <EmptyState
+                title={t("filterEmptyTitle")}
+                hint={t("filterEmptyHint")}
+                icon={<Cards size={26} aria-hidden />}
+                className="w-full"
+              />
+              {/* the generate-from-gap buttons live on the gap rows of the Review screen */}
+              <Link href="/review" className="btn btn-secondary">
+                {t("filterEmptyCta")}
+              </Link>
+            </div>
           ) : (
             <EmptyState
               title={t("empty")}

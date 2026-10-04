@@ -1,4 +1,4 @@
-import type { GapSeverity, GapStatus, KnowledgeGap, QuizAttempt } from "./types";
+import type { GapSeverity, GapStatus, KnowledgeGap, Material, MaterialAnalysis, QuizAttempt } from "./types";
 
 /** A topic counts as a gap while its recent accuracy stays below this. */
 export const GAP_ACCURACY_THRESHOLD = 70;
@@ -113,4 +113,43 @@ export function deriveGaps(
     const bySeverity = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
     return bySeverity !== 0 ? bySeverity : a.accuracyPct - b.accuracyPct;
   });
+}
+
+export interface GapSourceMatch {
+  materialId: string;
+  analysis: MaterialAnalysis;
+}
+
+/** Exact match, or either string being a prefix of the other, trimmed and case-insensitive. */
+function topicMatches(candidate: string, topic: string): boolean {
+  const from = candidate.trim().toLowerCase();
+  const target = topic.trim().toLowerCase();
+  if (!from || !target) return false;
+  return from === target || from.startsWith(target) || target.startsWith(from);
+}
+
+/**
+ * The gap-to-source rule (pure): a gap is only (course, topic), so generated
+ * content must draw from an ANALYZED material of that course whose analysis
+ * topics or key concepts match the gap topic exactly or by close prefix.
+ * First match in input order wins; the caller passes the course's materials
+ * and analyses. A gap with no match must not reach the AI with a bare topic.
+ */
+export function findGapSource(input: {
+  topic: string;
+  materials: Pick<Material, "id" | "status">[];
+  analyses: MaterialAnalysis[];
+}): GapSourceMatch | null {
+  const topic = typeof input.topic === "string" ? input.topic : "";
+  if (topic.trim() === "") return null;
+  for (const material of input.materials) {
+    if (material.status !== "analyzed") continue;
+    const analysis = input.analyses.find((item) => item.materialId === material.id);
+    if (!analysis) continue;
+    const hit = [...analysis.topics, ...analysis.keyConcepts].some((candidate) =>
+      topicMatches(candidate, topic),
+    );
+    if (hit) return { materialId: material.id, analysis };
+  }
+  return null;
 }

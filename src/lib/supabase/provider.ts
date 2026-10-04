@@ -607,6 +607,15 @@ export function createSupabaseDataProvider(): DataProvider {
       return rows<KnowledgeGapRow>(data).map(toKnowledgeGap);
     },
 
+    async getGap(gapId: string): Promise<KnowledgeGap | null> {
+      const supabase = await db();
+      const data = rows<KnowledgeGapRow>(
+        await supabase.from("knowledge_gaps").select("*").eq("id", gapId).limit(1),
+      );
+      const gapRow = data[0];
+      return gapRow ? toKnowledgeGap(gapRow) : null;
+    },
+
     async setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void> {
       const supabase = await db();
       const userId = await currentUserId(supabase);

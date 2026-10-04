@@ -97,6 +97,19 @@ describe("buildFlashcardsMessages", () => {
     expect(user).toContain("Khái niệm");
     expect(user).toContain("Phân kỳ");
   });
+
+  it("topic scope (gap generation) constrains the deck and pins the card topic", () => {
+    const { system } = buildFlashcardsMessages(analysis, outline, { topic: "Chuỗi số dương" });
+    expect(system).toContain('single weak topic "Chuỗi số dương"');
+    expect(system).toContain('"topic" exactly to "Chuỗi số dương"');
+    expect(system).toContain("8-12 cards");
+  });
+
+  it("without a topic the flashcards prompt stays lesson-wide", () => {
+    const { system } = buildFlashcardsMessages(analysis, outline);
+    expect(system).not.toContain("single weak topic");
+    expect(system).toContain("12-20");
+  });
 });
 
 describe("buildQuizMessages", () => {
@@ -128,5 +141,11 @@ describe("buildQuizMessages", () => {
     const { user } = buildQuizMessages(analysis, outline);
     expect(user).toContain("Chuỗi số hội tụ.");
     expect(user).toContain("Khái niệm");
+  });
+
+  it("topic scope (gap generation) constrains the questions and pins the question topic", () => {
+    const { system } = buildQuizMessages(analysis, outline, { topic: "Chuỗi số dương" });
+    expect(system).toContain('single weak topic "Chuỗi số dương"');
+    expect(system).toContain("4-6 questions");
   });
 });

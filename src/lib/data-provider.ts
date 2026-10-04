@@ -127,6 +127,8 @@ export interface DataProvider {
   recomputeGaps(courseId: string): Promise<void>;
   /** every knowledge gap (any status), worst accuracy first; omit courseId for all courses */
   getKnowledgeGaps(courseId?: string): Promise<KnowledgeGap[]>;
+  /** one gap by id; null when it does not exist (RLS-scoped) */
+  getGap(gapId: string): Promise<KnowledgeGap | null>;
   /** flips a gap's status by hand: "mastered" (user agrees it is fixed) or "open" (undo) */
   setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;

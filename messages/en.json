@@ -256,7 +256,8 @@
     "aiFailed": "AI deck generation failed, please try again.",
     "noAnalysis": "This lesson has no material analysis to generate cards from.",
     "filterEmptyTitle": "No cards for this topic yet",
-    "filterEmptyHint": "This topic comes from a quiz and may have no review cards yet. You can generate cards from this course's lessons."
+    "filterEmptyHint": "This topic comes from a quiz and may have no review cards yet. You can generate cards from this course's lessons.",
+    "filterEmptyCta": "Generate cards for this topic"
   },
   "quiz": {
     "backToCourse": "Back to course",
@@ -323,6 +324,14 @@
     "gapSeverityLow": "Low",
     "gapPractice": "Practice this topic",
     "gapMaster": "Mark as mastered",
+    "gapGenerateCards": "Generate cards",
+    "gapGenerateQuiz": "Generate quiz",
+    "gapGenerating": "Generating...",
+    "gapNoSource": "No analyzed material matches this topic yet, so nothing can be generated.",
+    "gapCardsExist": "This topic already has cards; practice them or manage the deck on the lesson page.",
+    "gapQuizExists": "The matching lesson already has a quiz; retake it from the lesson page.",
+    "gapAiFailed": "AI generation failed, please try again.",
+    "gapActionFailed": "Could not generate content, please try again.",
     "kindStale": "Stale content",
     "gapTitle": "Fix the gap: {topic}",
     "gapReason": "Accuracy {pct}%, severity {severity, select, high {high} medium {medium} low {low}}.",
