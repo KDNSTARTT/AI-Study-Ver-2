@@ -6,6 +6,7 @@ import { useState, useTransition } from "react";
 import QuestionCard from "@/components/quiz/question-card";
 import ResultSummary, { type QuizResultItem } from "@/components/quiz/result-summary";
 import { submitQuizAttemptAction } from "@/lib/actions/quiz";
+import { quizProgressPct } from "@/lib/quiz";
 import type { Quiz } from "@/lib/types";
 
 export default function QuizRunner({ quiz }: { quiz: Quiz }) {
@@ -64,7 +65,7 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
     );
   }
 
-  const progressPct = Math.round((index / total) * 100);
+  const progressPct = quizProgressPct(index, total);
 
   return (
     <section className="card mt-4 flex flex-col gap-5">

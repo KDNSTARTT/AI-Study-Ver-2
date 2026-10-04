@@ -12,17 +12,17 @@
   --border: #ebe2d6;
   --ink: #2a2119;
   --ink-2: #5a4f42;
-  --muted: #7a6c5a;
+  --muted: #746655;
 
-  --primary: #c94a08;
-  --primary-hover: #ab3d04;
+  --primary: #b54307;
+  --primary-hover: #9c3905;
   --primary-soft: #fae9db;
 
-  --red: #c43a21;
+  --red: #bf3820;
   --red-soft: #fbe9e4;
-  --amber: #a9740f;
+  --amber: #8f620d;
   --amber-soft: #faf0d9;
-  --green: #1b7f4d;
+  --green: #1a794a;
   --green-soft: #e5f3ea;
 
   --r-card: 20px;
@@ -31,9 +31,9 @@
   --r-pill: 999px;
 
   --shadow-card: 0 1px 2px rgba(42, 33, 25, 0.05), 0 16px 36px -20px rgba(42, 33, 25, 0.16);
-  --shadow-clay: 0 10px 22px -10px rgba(201, 74, 8, 0.55), inset 0 -3px 0 rgba(140, 50, 3, 0.32),
+  --shadow-clay: 0 10px 22px -10px rgba(181, 67, 7, 0.55), inset 0 -3px 0 rgba(126, 45, 3, 0.32),
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  --shadow-clay-press: 0 4px 10px -6px rgba(201, 74, 8, 0.5), inset 0 -2px 0 rgba(140, 50, 3, 0.28),
+  --shadow-clay-press: 0 4px 10px -6px rgba(181, 67, 7, 0.5), inset 0 -2px 0 rgba(126, 45, 3, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --ease-clay: cubic-bezier(0.2, 0.8, 0.2, 1);
 }

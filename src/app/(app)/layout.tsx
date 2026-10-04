@@ -1,4 +1,5 @@
 import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProfile } from "@/lib/session-profile";
 
 import Sidebar from "@/components/shell/sidebar";
 import Topbar from "@/components/shell/topbar";
@@ -6,7 +7,7 @@ import Topbar from "@/components/shell/topbar";
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const provider = getDataProvider();
   const [profile, dueCards, tasks] = await Promise.all([
-    provider.getProfile(),
+    getSessionProfile(),
     provider.getDueFlashcards(),
     provider.getTasks(),
   ]);

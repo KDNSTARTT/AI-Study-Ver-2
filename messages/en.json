@@ -30,9 +30,6 @@
     "progress": "Progress"
   },
   "topbar": {
-    "greetingMorning": "Good morning",
-    "greetingAfternoon": "Good afternoon",
-    "greetingEvening": "Good evening",
     "streakDays": "{count, plural, one {# day} other {# days}}",
     "xp": "{count} XP",
     "language": "Language",
@@ -51,6 +48,9 @@
     "resizeReset": "Double-click to reset the width"
   },
   "dashboard": {
+    "greetingMorning": "Good morning",
+    "greetingAfternoon": "Good afternoon",
+    "greetingEvening": "Good evening",
     "focusKicker": "Today's focus",
     "focusEmptyTitle": "Nothing to prioritize today",
     "focusEmptyHint": "Add a study plan or materials to get suggestions.",

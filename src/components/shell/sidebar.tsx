@@ -288,7 +288,7 @@ export default function Sidebar({
       <TodayCard summary={summary} />
 
       <div className="border-border flex items-center gap-2.5 border-t pt-3">
-        <span className="bg-primary-soft text-primary font-display flex size-9 cursor-pointer items-center justify-center rounded-full text-[13px] font-bold">
+        <span className="bg-primary-soft text-primary font-display flex size-9 items-center justify-center rounded-full text-[13px] font-bold">
           {initials}
         </span>
         <span className="min-w-0">

@@ -30,9 +30,6 @@
     "progress": "Tiến độ"
   },
   "topbar": {
-    "greetingMorning": "Chào buổi sáng",
-    "greetingAfternoon": "Chào buổi chiều",
-    "greetingEvening": "Chào buổi tối",
     "streakDays": "{count, plural, one {# ngày} other {# ngày}}",
     "xp": "{count} XP",
     "language": "Ngôn ngữ",
@@ -51,6 +48,9 @@
     "resizeReset": "Nhấp đôi để về mặc định"
   },
   "dashboard": {
+    "greetingMorning": "Chào buổi sáng",
+    "greetingAfternoon": "Chào buổi chiều",
+    "greetingEvening": "Chào buổi tối",
     "focusKicker": "Trọng tâm hôm nay",
     "focusEmptyTitle": "Chưa có việc cần ưu tiên hôm nay",
     "focusEmptyHint": "Thêm kế hoạch học tập hoặc tài liệu để nhận gợi ý.",

@@ -9,3 +9,14 @@ export function isAnswerCorrect(question: QuizQuestion, given: string | null): b
   const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(",", ".");
   return question.acceptedAnswers.some((a) => normalize(a) === normalize(given));
 }
+
+/**
+ * Fill percentage for the quiz progress bar. `index` is the zero-based question
+ * the student is looking at, so the bar counts the question in progress: the
+ * first question already shows movement and the last one reaches 100.
+ */
+export function quizProgressPct(index: number, total: number): number {
+  if (total <= 0) return 0;
+  const position = Math.min(Math.max(index, 0), total - 1);
+  return Math.round(((position + 1) / total) * 100);
+}
