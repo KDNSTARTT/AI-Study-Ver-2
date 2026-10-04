@@ -846,17 +846,29 @@ describe("createSupabaseDataProvider — reads", () => {
     const provider = createSupabaseDataProvider();
     const board = await provider.getDashboard();
 
+    // Real scoring: the 7-day exam outranks 2 due cards, the task
+    // and the plan entry.
     const primary = board.todayFocus.primary;
-    expect(primary).not.toBeNull();
-    expect(primary!.kind).toBe("flashcards");
-    expect(primary!.title).toBe("Ôn 2 thẻ flashcard đến hạn");
-    expect(primary!.href).toBe("/review/flashcards");
-
-    const [altTask, altPlan] = board.todayFocus.alternatives;
-    expect(altTask.title).toBe("Nộp bài tập");
-    expect(altTask.detail).toBe("Hạn trong 2 ngày.");
-    expect(altPlan.title).toBe("Làm bài tập Chương 3");
-    expect(altPlan.meta).toBe("Khoảng 90 phút");
+    expect(primary).toEqual({
+      key: "examPrep",
+      values: { target: "MATH201", count: 7 },
+      href: "/courses/c1",
+    });
+    expect(board.todayFocus.alternatives.map((a) => a.key)).toEqual([
+      "reviewDueCards",
+      "nextTask",
+      "plannedEntry",
+    ]);
+    expect(board.todayFocus.alternatives[0]).toMatchObject({
+      values: { count: 2, course: "Toán giải tích" },
+      href: "/review/flashcards?course=c1",
+    });
+    expect(board.todayFocus.alternatives[1]).toMatchObject({
+      values: { taskTitle: "Nộp bài tập", count: 2, minutes: 45 },
+    });
+    expect(board.todayFocus.alternatives[2]).toMatchObject({
+      values: { entryTitle: "Làm bài tập Chương 3", minutes: 90 },
+    });
 
     expect(board.todayFocus.stats).toEqual([
       { key: "recentAccuracy", values: { pct: 40 }, warn: true },
@@ -866,7 +878,13 @@ describe("createSupabaseDataProvider — reads", () => {
 
     expect(board.deadlines).toHaveLength(2);
     expect(board.deadlines[0]).toMatchObject({ kind: "task", title: "Nộp bài tập", daysLeft: 2 });
-    expect(board.deadlines[1]).toMatchObject({ kind: "exam", daysLeft: 7 });
+    // Exam deadlines carry the code; the screen renders the title from the catalog.
+    expect(board.deadlines[1]).toMatchObject({
+      kind: "exam",
+      courseCode: "MATH201",
+      title: "Toán giải tích",
+      daysLeft: 7,
+    });
 
     expect(board.weeklyHours[1].hours).toBe(0.5);
     expect(board.weeklyHours[2].hours).toBe(0.8); // round1(45/60)
@@ -901,7 +919,7 @@ describe("createSupabaseDataProvider — reads", () => {
     expect(board.xp).toEqual({ total: 0, thisWeek: 0 });
   });
 
-  it("getDashboard does not promote a task or plan entry to primary (no prioritization yet)", async () => {
+  it("getDashboard promotes a deadline task to primary when nothing outranks it", async () => {
     setTables({
       profiles: [profileRow],
       tasks: [
@@ -933,8 +951,40 @@ describe("createSupabaseDataProvider — reads", () => {
     const provider = createSupabaseDataProvider();
     const board = await provider.getDashboard();
 
-    expect(board.todayFocus.primary).toBeNull();
-    expect(board.todayFocus.alternatives).toHaveLength(2);
+    expect(board.todayFocus.primary).toMatchObject({ key: "nextTask", values: { taskTitle: "Nộp bài tập", count: 2 } });
+    expect(board.todayFocus.alternatives.map((a) => a.key)).toEqual(["plannedEntry"]);
+  });
+
+  it("getDashboard leads with the worst open gap (the outcome)", async () => {
+    setTables({
+      profiles: [profileRow],
+      courses: [courseRow({ id: "c1", name: "Toán giải tích" })],
+      flashcards: [
+        flashcardRow({ id: "f1", course_id: "c1" }),
+        flashcardRow({ id: "f2", course_id: "c1" }),
+      ],
+      knowledge_gaps: [
+        {
+          id: "g1",
+          user_id: "u1",
+          course_id: "c1",
+          topic: "Tích phân",
+          accuracy_pct: 35,
+          severity: "high",
+          status: "open",
+          last_seen_at: "2025-01-07T00:00:00.000Z",
+        },
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+    const board = await provider.getDashboard();
+
+    expect(board.todayFocus.primary).toEqual({
+      key: "fixGap",
+      values: { topic: "Tích phân", pct: 35, course: "Toán giải tích" },
+      href: `/review/flashcards?course=c1&topic=${encodeURIComponent("Tích phân")}`,
+    });
+    expect(board.todayFocus.alternatives.map((a) => a.key)).toEqual(["examPrep", "reviewDueCards"]);
   });
 
   it("getDashboard counts plan entries on the week-start day and today", async () => {

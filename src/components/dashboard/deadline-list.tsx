@@ -38,7 +38,11 @@ export default async function DeadlineList({
             className="border-border flex items-baseline justify-between gap-2 border-b border-dashed py-2.5 last:border-b-0"
           >
             <div className="min-w-0">
-              <div className="text-ink truncate text-[14px] font-extrabold">{d.title}</div>
+              <div className="text-ink truncate text-[14px] font-extrabold">
+                {d.kind === "exam"
+                  ? t("examDeadlineTitle", { code: d.courseCode ?? d.title })
+                  : d.title}
+              </div>
               <div className="text-muted mt-0.5 truncate text-[12.5px] font-semibold">
                 {d.courseName}
               </div>

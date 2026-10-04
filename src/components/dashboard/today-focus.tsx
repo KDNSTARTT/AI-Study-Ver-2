@@ -25,9 +25,11 @@ export default async function TodayFocus({
         {focus.primary ? (
           <>
             <h2 className="font-display text-ink mt-1.5 text-[22px] leading-snug font-bold">
-              {focus.primary.title}
+              {t(`${focus.primary.key}Title`, focus.primary.values)}
             </h2>
-            <p className="text-ink-2 mt-1 text-[13.5px] font-semibold">{focus.primary.detail}</p>
+            <p className="text-ink-2 mt-1 text-[13.5px] font-semibold">
+              {t(`${focus.primary.key}Detail`, focus.primary.values)}
+            </p>
           </>
         ) : (
           <EmptyState
@@ -61,10 +63,10 @@ export default async function TodayFocus({
             <Link
               key={alt.href}
               href={alt.href}
-              title={alt.meta}
+              title={t(`${alt.key}Meta`, alt.values)}
               className="focus-visible:ring-primary-soft border-border text-ink-2 hover:border-primary hover:text-primary inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-dashed px-3 py-[5px] text-[12.5px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px]"
             >
-              {alt.title}
+              {t(`${alt.key}Title`, alt.values)}
             </Link>
           ))}
         </div>
@@ -82,7 +84,9 @@ export default async function TodayFocus({
               {t("otherSuggestions")}
               <ArrowRight size={14} aria-hidden />
             </Link>
-            <span className="text-muted ml-auto text-[12.5px] font-bold">{focus.primary.meta}</span>
+            <span className="text-muted ml-auto text-[12.5px] font-bold">
+              {t(`${focus.primary.key}Meta`, focus.primary.values)}
+            </span>
           </div>
         )}
       </div>

@@ -5,12 +5,12 @@
 import type { DataProvider } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { deriveGaps } from "../gaps";
+import { scoreFocus } from "../focus";
 import type {
   Course,
   DashboardData,
   DayHours,
   Flashcard,
-  FocusStat,
   KnowledgeGap,
   Lesson,
   Material,
@@ -1046,8 +1046,6 @@ export const mockDataProvider: DataProvider = {
   },
 
   async getDashboard(): Promise<DashboardData> {
-    const dueCount = flashcards.filter((f) => new Date(f.srs.dueAt) <= new Date()).length;
-
     const deadlines = [
       ...tasks
         .filter((t) => t.status !== "done" && daysLeft(t.deadline) >= 0)
@@ -1065,9 +1063,10 @@ export const mockDataProvider: DataProvider = {
         .map((c) => ({
         id: `exam-${c.id}`,
         kind: "exam" as const,
-        title: `Thi cuối kỳ ${c.code}`,
+        title: c.name,
         courseId: c.id,
         courseName: c.name,
+        courseCode: c.code,
         dueAt: c.examDate,
         daysLeft: daysLeft(c.examDate),
       })),
@@ -1087,48 +1086,27 @@ export const mockDataProvider: DataProvider = {
       plannedMinutes > 0 ? Math.round((doneMinutes / plannedMinutes) * 100) : 0;
     const doneHours = Math.round((doneMinutes / 60) * 10) / 10;
     const plannedHours = Math.round((plannedMinutes / 60) * 10) / 10;
-    const exam = [...courses]
-      .filter((c) => c.code)
-      .sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
-    const stats: FocusStat[] = [
-      { key: "recentAccuracy", values: { pct: 42 }, warn: true },
-      { key: "dueCards", values: { count: dueCount } },
-    ];
-    if (exam?.code) {
-      stats.push({
-        key: "nextExam",
-        values: { code: exam.code, count: daysLeft(exam.examDate) },
-        warn: true,
-      });
+
+    // Same scoring engine as real mode, fed with the canned demo world.
+    const dueByCourse = new Map<string, number>();
+    for (const card of flashcards) {
+      if (new Date(card.srs.dueAt) <= new Date()) {
+        dueByCourse.set(card.courseId, (dueByCourse.get(card.courseId) ?? 0) + 1);
+      }
     }
+    const todayFocus = scoreFocus({
+      now: new Date(),
+      courses: courses.map((c) => ({ id: c.id, name: c.name, code: c.code, examDate: c.examDate })),
+      tasks,
+      planEntries: thisWeek,
+      gaps: knowledgeGaps,
+      dueCards: [...dueByCourse].map(([courseId, count]) => ({ courseId, count })),
+      // canned demo accuracy, like every other number in the mock world
+      lastAttemptPct: 42,
+    });
 
     return {
-      todayFocus: {
-        primary: {
-          kind: "flashcards",
-          title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
-          detail: "Phần lớn là thẻ Giải tích 2, ôn ngay để giữ chuỗi ngày học.",
-          href: "/review/flashcards",
-          meta: "Khoảng 15 phút",
-        },
-        alternatives: [
-          {
-            kind: "quiz",
-            title: "Làm lại kiểm tra: Chuỗi số",
-            detail: "Lần trước đạt 42%, trọng tâm là các tiêu chuẩn hội tụ.",
-            href: "/quiz/quiz-c1-ch1",
-            meta: "5 câu, khoảng 10 phút",
-          },
-          {
-            kind: "lesson",
-            title: "Bài tập tuần 5: chuỗi số dương",
-            detail: "Hạn trong 2 ngày, ưu tiên cao.",
-            href: "/tasks",
-            meta: "Khoảng 90 phút",
-          },
-        ],
-        stats,
-      },
+      todayFocus,
       deadlines,
       weeklyHours,
       courseProgress: [

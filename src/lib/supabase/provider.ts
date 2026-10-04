@@ -8,7 +8,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CourseInput, DataProvider, MaterialInput } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { daysUntil } from "../dates";
-import { deriveGaps } from "../gaps";
+import { deriveGaps, GAP_ACCURACY_THRESHOLD } from "../gaps";
+import { scoreFocus } from "../focus";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
 import {
@@ -44,8 +45,6 @@ import type {
   DeadlineItem,
   DayHours,
   Flashcard,
-  FocusAction,
-  FocusStat,
   GapSeverity,
   KnowledgeGap,
   Lesson,
@@ -689,7 +688,7 @@ export function createSupabaseDataProvider(): DataProvider {
 
       // Weak recent quiz: latest attempt scored below the gap threshold.
       const weak = [...latestByQuiz.entries()]
-        .filter(([, attempt]) => attempt.score_pct < 70)
+        .filter(([, attempt]) => attempt.score_pct < GAP_ACCURACY_THRESHOLD)
         .sort((a, b) => new Date(b[1].completed_at).getTime() - new Date(a[1].completed_at).getTime())[0];
       if (weak && quizOf(weak[0])) {
         const quiz = quizOf(weak[0])!;
@@ -811,7 +810,7 @@ export function createSupabaseDataProvider(): DataProvider {
       const todayKey = localDayIso(now);
       const weekStartKey = localDayIso(startOfWeek());
 
-      const [courseData, taskData, planData, cardData, sessionData, attemptData, profile] =
+      const [courseData, taskData, planData, cardData, sessionData, attemptData, gapData, profile] =
         await Promise.all([
           supabase.from("courses").select("*").order("created_at"),
           supabase.from("tasks").select("*").order("deadline"),
@@ -826,6 +825,7 @@ export function createSupabaseDataProvider(): DataProvider {
             .select("score_pct")
             .order("completed_at", { ascending: false })
             .limit(1),
+          supabase.from("knowledge_gaps").select("*"),
           currentProfile(supabase),
         ]);
 
@@ -835,8 +835,14 @@ export function createSupabaseDataProvider(): DataProvider {
       const cards = rows<{ id: string; course_id: string; due_at: string }>(cardData);
       const sessions = rows<{ minutes: number; started_at: string }>(sessionData);
       const lastAttempt = rows<{ score_pct: number }>(attemptData)[0];
+      const gaps = rows<KnowledgeGapRow>(gapData).map(toKnowledgeGap);
 
-      const dueCount = cards.filter((c) => new Date(c.due_at) <= now).length;
+      const dueByCourse = new Map<string, number>();
+      for (const card of cards) {
+        if (new Date(card.due_at) <= now) {
+          dueByCourse.set(card.course_id, (dueByCourse.get(card.course_id) ?? 0) + 1);
+        }
+      }
       const courseNames = new Map(courses.map((c) => [c.id, c.name]));
 
       const deadlines: DeadlineItem[] = [
@@ -856,9 +862,10 @@ export function createSupabaseDataProvider(): DataProvider {
           .map((c) => ({
             id: `exam-${c.id}`,
             kind: "exam" as const,
-            title: `Thi cuối kỳ ${c.code}`,
+            title: c.name,
             courseId: c.id,
             courseName: c.name,
+            courseCode: c.code,
             dueAt: c.examDate,
             daysLeft: daysUntil(c.examDate),
           })),
@@ -878,75 +885,25 @@ export function createSupabaseDataProvider(): DataProvider {
         .reduce((sum, p) => sum + p.plannedMinutes, 0);
       const plannedMinutes = thisWeek.reduce((sum, p) => sum + p.plannedMinutes, 0);
 
-      const stats: FocusStat[] = [];
-      if (lastAttempt) {
-        stats.push({
-          key: "recentAccuracy",
-          values: { pct: Math.round(lastAttempt.score_pct) },
-          warn: lastAttempt.score_pct < 50,
-        });
-      } else {
-        stats.push({ key: "recentAccuracyEmpty", values: {} });
-      }
-      stats.push({ key: "dueCards", values: { count: dueCount } });
-
-      const nextExam = courses
-        .filter((c) => c.code)
-        .sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
-      if (nextExam?.code) {
-        stats.push({
-          key: "nextExam",
-          values: { code: nextExam.code, count: daysUntil(nextExam.examDate) },
-          warn: true,
-        });
-      }
-
-      // No real prioritization yet — only surface the
-      // flashcard action when cards are actually due, otherwise the UI
-      // renders its empty variant instead of "Ôn 0 thẻ".
-      const primary: FocusAction | null =
-        dueCount > 0
-          ? {
-              kind: "flashcards",
-              title: `Ôn ${dueCount} thẻ flashcard đến hạn`,
-              detail: "Ôn ngay để giữ chuỗi ngày học.",
-              href: "/review/flashcards",
-              meta: "Khoảng 15 phút",
-            }
-          : null;
-
-      const alternatives: FocusAction[] = [];
-      const nextTask = tasks
-        .filter((t) => t.status !== "done" && daysUntil(t.deadline) >= 0)
-        .sort((a, b) => daysUntil(a.deadline) - daysUntil(b.deadline))[0];
-      if (nextTask) {
-        alternatives.push({
-          kind: "lesson",
-          title: nextTask.title,
-          detail: `Hạn trong ${daysUntil(nextTask.deadline)} ngày.`,
-          href: "/tasks",
-          meta: "Khoảng 30 phút",
-        });
-      }
-      const nextEntry = studyPlan
-        .filter(
-          (p) =>
-            p.status !== "done" &&
-            localDayIso(new Date(p.date)) >= weekStartKey,
-        )
-        .sort((a, b) => a.date.localeCompare(b.date))[0];
-      if (nextEntry) {
-        alternatives.push({
-          kind: nextEntry.activity,
-          title: nextEntry.title,
-          detail: "Theo kế hoạch tuần này.",
-          href: "/plan",
-          meta: `Khoảng ${nextEntry.plannedMinutes} phút`,
-        });
-      }
+      // Real scoring: gaps, due cards, exam proximity, task
+      // deadlines and the week's plan compete; no AI call involved.
+      const todayFocus = scoreFocus({
+        now,
+        courses: courses.map((c) => ({
+          id: c.id,
+          name: c.name,
+          code: c.code,
+          examDate: c.examDate || undefined,
+        })),
+        tasks,
+        planEntries: thisWeek,
+        gaps,
+        dueCards: [...dueByCourse].map(([courseId, count]) => ({ courseId, count })),
+        lastAttemptPct: lastAttempt ? Math.round(lastAttempt.score_pct) : null,
+      });
 
       return {
-        todayFocus: { primary, alternatives, stats },
+        todayFocus,
         deadlines,
         weeklyHours: weeklyHoursFrom(sessions),
         courseProgress: courses.map((c) => {

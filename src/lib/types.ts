@@ -203,21 +203,30 @@ export interface Profile {
 
 // ---------- Screen composites ----------
 
+export type FocusActionKey = "fixGap" | "reviewDueCards" | "examPrep" | "nextTask" | "plannedEntry";
+
+/**
+ * Data-only: the screen renders title/detail/meta through the dashboard
+ * catalog's `${key}Title`/`...Detail`/`...Meta` templates with `values`
+ * interpolated. Strings never come from the provider — they violate the
+ * i18n rule.
+ */
 export interface FocusAction {
-  kind: PlanActivity;
-  title: string;
-  detail: string;
+  key: FocusActionKey;
+  values: Record<string, string | number>;
   href: string;
-  /** short context line, e.g. "12 thẻ đến hạn" */
-  meta: string;
 }
 
 export interface DeadlineItem {
   id: string;
   kind: "exam" | "task";
+  /** task items: the raw task title; exam items: the course name (the display
+   * title renders through the dashboard catalog from courseCode) */
   title: string;
   courseId: string;
   courseName: string;
+  /** exam items only: the course code the deadline title interpolates */
+  courseCode?: string;
   dueAt: string;
   daysLeft: number;
 }
