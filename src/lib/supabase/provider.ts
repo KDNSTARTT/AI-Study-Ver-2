@@ -10,6 +10,7 @@ import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from 
 import { daysUntil } from "../dates";
 import { deriveGaps, GAP_ACCURACY_THRESHOLD } from "../gaps";
 import { scoreFocus } from "../focus";
+import { minutesFromElapsed } from "../sessions";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
 import {
@@ -54,6 +55,7 @@ import type {
   Quiz,
   QuizAttempt,
   ReviewSuggestion,
+  SessionKind,
   SrsRating,
   StudyPlanEntry,
   Task,
@@ -613,6 +615,24 @@ export function createSupabaseDataProvider(): DataProvider {
         .update({ status })
         .eq("id", gapId)
         .eq("user_id", userId);
+      if (error) throw new Error(error.message);
+    },
+
+    async recordStudySession(input: {
+      kind: SessionKind;
+      elapsedMs: number;
+      courseId?: string;
+    }): Promise<void> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const minutes = minutesFromElapsed(input.elapsedMs);
+      const { error } = await supabase.from("study_sessions").insert({
+        user_id: userId,
+        course_id: input.courseId ?? null,
+        kind: input.kind,
+        started_at: new Date(Date.now() - minutes * 60_000).toISOString(),
+        minutes,
+      });
       if (error) throw new Error(error.message);
     },
 

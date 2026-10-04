@@ -76,11 +76,15 @@ export type SubmitQuizAttemptActionResult =
 
 /**
  * Scores the submitted answers server-side (the client value is display-only),
- * records the append-only attempt and returns it for the summary.
+ * records the append-only attempt and returns it for the summary. The client's
+ * measured elapsedMs (untrusted) becomes a clamped study-session row; both the
+ * gap recompute and the session write are best-effort — the attempt itself is
+ * already recorded and must not be reported as failed because of them.
  */
 export async function submitQuizAttemptAction(
   quizId: string,
   answers: (string | null)[],
+  elapsedMs?: number,
 ): Promise<SubmitQuizAttemptActionResult> {
   const id = String(quizId ?? "").trim();
   if (!id) return { ok: false, error: "unknown" };
@@ -110,15 +114,27 @@ export async function submitQuizAttemptAction(
       perQuestion,
     });
     try {
-      // The attempt is already recorded (append-only); gap recomputation is
-      // derived-data maintenance and must not turn a saved attempt into a
-      // submit failure.
       await provider.recomputeGaps(quiz.courseId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(
         `[submitQuizAttemptAction] gap recompute failed for course ${quiz.courseId}: ${message}`,
       );
+    }
+    const elapsed = Number(elapsedMs);
+    if (Number.isFinite(elapsed) && elapsed > 0) {
+      try {
+        await provider.recordStudySession({
+          kind: "quiz",
+          elapsedMs: elapsed,
+          courseId: quiz.courseId,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(
+          `[submitQuizAttemptAction] session record failed for course ${quiz.courseId}: ${message}`,
+        );
+      }
     }
     revalidatePath(`/quiz/${id}`);
     return { ok: true, attempt };

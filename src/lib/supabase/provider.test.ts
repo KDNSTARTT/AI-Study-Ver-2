@@ -1810,4 +1810,31 @@ describe("createSupabaseDataProvider — knowledge gaps", () => {
     await provider.setGapStatus("g1", "open");
     expect(rowAt("knowledge_gaps", 0).status).toBe("open");
   });
+
+  it("recordStudySession inserts an append-only session with derived started_at", async () => {
+    setTables({ study_sessions: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recordStudySession({ kind: "quiz", elapsedMs: 90 * 60_000 + 20_000, courseId: "c1" });
+
+    const row = rowAt("study_sessions", 0);
+    expect(row.user_id).toBe("u1");
+    expect(row.course_id).toBe("c1");
+    expect(row.kind).toBe("quiz");
+    expect(row.minutes).toBe(90);
+    expect(new Date(String(row.started_at)).getTime()).toBe(NOW.getTime() - 90 * 60_000);
+  });
+
+  it("recordStudySession clamps minutes to 1–120 and allows no course", async () => {
+    setTables({ study_sessions: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.recordStudySession({ kind: "review", elapsedMs: 5_000 }); // rounds to 0 -> 1
+    await provider.recordStudySession({ kind: "review", elapsedMs: 5 * 60_000 });
+    await provider.recordStudySession({ kind: "flashcards", elapsedMs: 500 * 60_000 }); // -> 120
+
+    const rows = (state.tables as Record<string, Row[]>).study_sessions;
+    expect(rows.map((r) => r.minutes)).toEqual([1, 5, 120]);
+    expect(rows[0].course_id).toBeNull();
+  });
 });

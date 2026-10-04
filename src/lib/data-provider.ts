@@ -12,6 +12,7 @@ import type {
   Quiz,
   QuizAttempt,
   ReviewSuggestion,
+  SessionKind,
   SrsRating,
   StudyPlanEntry,
   Task,
@@ -136,6 +137,12 @@ export interface DataProvider {
   /** mock mutation: flips a plan entry status in memory (lost on server restart) */
   setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void>;
   getProgress(): Promise<ProgressData>;
+  /**
+   * append-only: records one measured study session. The client reports the
+   * elapsed milliseconds; the server clamps minutes to 1–120 and derives
+   * started_at from the clamped duration (the client clock is untrusted).
+   */
+  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string }): Promise<void>;
 }
 
 // The mode switch: env decides which world the whole app reads from. Real mode

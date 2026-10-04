@@ -13,10 +13,11 @@ import {
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ComponentType } from "react";
 
 import { rateFlashcardAction } from "@/lib/actions/flashcards";
+import { recordStudySessionAction } from "@/lib/actions/sessions";
 import type { Flashcard, SrsRating } from "@/lib/types";
 
 const RATINGS: SrsRating[] = ["again", "hard", "good", "easy"];
@@ -55,11 +56,25 @@ export default function FlashcardReview({
   const router = useRouter();
   const [queue, setQueue] = useState<Flashcard[]>(cards);
   const [flipped, setFlipped] = useState(false);
+  // the study-session record: measured wall-clock from queue start to the
+  // moment the last card leaves; a mixed-course deck records no course
+  const [startedAt] = useState(() => Date.now());
+  const recordedRef = useRef(false);
+  const sessionId =
+    cards.length > 0 && cards.every((card) => card.courseId === cards[0].courseId)
+      ? cards[0].courseId
+      : undefined;
 
   const total = cards.length;
   const current = queue[0];
   const finished = !current;
   const doneCount = total - queue.length;
+
+  useEffect(() => {
+    if (!finished || recordedRef.current) return;
+    recordedRef.current = true;
+    void recordStudySessionAction("review", Date.now() - startedAt, sessionId).catch(() => {});
+  }, [finished, sessionId, startedAt]);
 
   function rate(rating: SrsRating) {
     if (!current || !flipped) return;

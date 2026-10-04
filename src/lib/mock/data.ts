@@ -6,6 +6,7 @@ import type { DataProvider } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { deriveGaps } from "../gaps";
 import { scoreFocus } from "../focus";
+import { minutesFromElapsed } from "../sessions";
 import type {
   Course,
   DashboardData,
@@ -19,6 +20,7 @@ import type {
   ProgressData,
   Quiz,
   ReviewSuggestion,
+  SessionKind,
   SrsRating,
   StudyPlanEntry,
   StudySession,
@@ -995,6 +997,7 @@ let userLessonCount = 0;
 let userCardCount = 0;
 let userQuizCount = 0;
 let userGapCount = 0;
+let userSessionCount = 0;
 /** attempts recorded this session; feeds recomputeGaps (lost on server restart) */
 const userQuizAttempts: QuizAttempt[] = [];
 
@@ -1386,6 +1389,21 @@ export const mockDataProvider: DataProvider = {
   async setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void> {
     const gap = knowledgeGaps.find((row) => row.id === gapId);
     if (gap) gap.status = status;
+  },
+
+  async recordStudySession(input: {
+    kind: SessionKind;
+    elapsedMs: number;
+    courseId?: string;
+  }): Promise<void> {
+    const minutes = minutesFromElapsed(input.elapsedMs);
+    studySessions.push({
+      id: `ses-user-${++userSessionCount}`,
+      courseId: input.courseId,
+      kind: input.kind,
+      startedAt: new Date(Date.now() - minutes * 60_000).toISOString(),
+      minutes,
+    });
   },
 
   async getReviewSuggestions(): Promise<ReviewSuggestion[]> {

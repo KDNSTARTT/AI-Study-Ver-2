@@ -17,6 +17,8 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
   const [results, setResults] = useState<QuizResultItem[] | null>(null);
   const [submitting, startSubmitting] = useTransition();
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // real elapsed time for the study-session record; a retake starts its own run
+  const [startedAt, setStartedAt] = useState(() => Date.now());
 
   const total = quiz.questions.length;
   const question = quiz.questions[index];
@@ -33,7 +35,7 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
     startSubmitting(async () => {
       // the action scores server-side, records the append-only attempt and
       // returns it; the summary renders from that recorded attempt
-      const result = await submitQuizAttemptAction(quiz.id, answers);
+      const result = await submitQuizAttemptAction(quiz.id, answers, Date.now() - startedAt);
       if (!result.ok) {
         setSubmitError(t("submitFailed"));
         return;
@@ -51,6 +53,7 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
     setAnswers(quiz.questions.map(() => null));
     setIndex(0);
     setResults(null);
+    setStartedAt(Date.now());
   }
 
   if (results) {
