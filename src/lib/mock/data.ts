@@ -1395,6 +1395,17 @@ export const mockDataProvider: DataProvider = {
     }
   },
 
+  async getKnowledgeGaps(courseId?: string): Promise<KnowledgeGap[]> {
+    return knowledgeGaps
+      .filter((gap) => !courseId || gap.courseId === courseId)
+      .sort((a, b) => a.accuracyPct - b.accuracyPct);
+  },
+
+  async setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void> {
+    const gap = knowledgeGaps.find((row) => row.id === gapId);
+    if (gap) gap.status = status;
+  },
+
   async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
     const dueCount = flashcards.filter((f) => new Date(f.srs.dueAt) <= new Date()).length;
     return [

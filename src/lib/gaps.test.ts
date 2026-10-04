@@ -100,6 +100,21 @@ describe("deriveGaps", () => {
     expect(gaps).toEqual([]);
   });
 
+  it("trims topics so padded variants group into one gap and emits the trimmed value", () => {
+    const gaps = deriveGaps([
+      attempt({
+        perQuestion: [
+          perQuestion({ topic: "Tích phân" }),
+          perQuestion({ topic: "  Tích phân  ", correct: true }),
+        ],
+      }),
+    ]);
+
+    expect(gaps).toEqual([
+      expect.objectContaining({ topic: "Tích phân", accuracyPct: 50, status: "open" }),
+    ]);
+  });
+
   it("separates distinct topics of one course", () => {
     const gaps = deriveGaps([
       attempt({

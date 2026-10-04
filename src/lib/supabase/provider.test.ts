@@ -1500,7 +1500,7 @@ describe("createSupabaseDataProvider — quiz writes", () => {
   });
 });
 
-describe("createSupabaseDataProvider — recomputeGaps", () => {
+describe("createSupabaseDataProvider — knowledge gaps", () => {
   const gapRow = (overrides: Row): Row => ({
     id: "g1",
     user_id: "u1",
@@ -1648,5 +1648,39 @@ describe("createSupabaseDataProvider — recomputeGaps", () => {
     await provider.recomputeGaps("c1");
 
     expect((state.tables as Record<string, Row[]>).knowledge_gaps).toHaveLength(0);
+  });
+
+  it("getKnowledgeGaps maps every status worst-accuracy-first, filterable by course", async () => {
+    setTables({
+      knowledge_gaps: [
+        gapRow({ id: "g1", accuracy_pct: 35 }),
+        gapRow({ id: "g2", topic: "Đạo hàm", accuracy_pct: 62, severity: "low" }),
+        gapRow({ id: "g3", accuracy_pct: 80, severity: "low", status: "mastered" }),
+        gapRow({ id: "g4", course_id: "c2", accuracy_pct: 10 }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const gaps = await provider.getKnowledgeGaps();
+    expect(gaps.map((gap) => [gap.id, gap.status])).toEqual([
+      ["g4", "open"],
+      ["g1", "open"],
+      ["g2", "open"],
+      ["g3", "mastered"],
+    ]);
+
+    const onlyC1 = await provider.getKnowledgeGaps("c1");
+    expect(onlyC1.map((gap) => gap.id)).toEqual(["g1", "g2", "g3"]);
+  });
+
+  it("setGapStatus flips the status of the matching gap", async () => {
+    setTables({ knowledge_gaps: [gapRow({ status: "open" })] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.setGapStatus("g1", "mastered");
+    expect(rowAt("knowledge_gaps", 0).status).toBe("mastered");
+
+    await provider.setGapStatus("g1", "open");
+    expect(rowAt("knowledge_gaps", 0).status).toBe("open");
   });
 });

@@ -287,7 +287,16 @@
     "kindDueCards": "Thẻ đến hạn",
     "kindGap": "Lỗ hổng kiến thức",
     "kindRetakeQuiz": "Làm lại quiz",
-    "kindTask": "Nhiệm vụ"
+    "kindTask": "Nhiệm vụ",
+    "gapsTitle": "Lỗ hổng kiến thức",
+    "gapsEmpty": "Không có lỗ hổng nào đang mở",
+    "gapsEmptyHint": "Làm quiz để phát hiện lỗ hổng, kết quả sẽ hiện ở đây.",
+    "gapLastSeen": "Gần nhất {count} ngày trước",
+    "gapSeverityHigh": "Nghiêm trọng",
+    "gapSeverityMedium": "Trung bình",
+    "gapSeverityLow": "Nhẹ",
+    "gapPractice": "Luyện chủ đề này",
+    "gapMaster": "Đã nắm"
   },
   "tasks": {
     "title": "Nhiệm vụ",

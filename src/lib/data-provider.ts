@@ -3,6 +3,7 @@ import type {
   CourseDetail,
   DashboardData,
   Flashcard,
+  KnowledgeGap,
   Lesson,
   Material,
   MaterialAnalysis,
@@ -123,6 +124,10 @@ export interface DataProvider {
    * knowledge_gaps is the only mutable derived table.
    */
   recomputeGaps(courseId: string): Promise<void>;
+  /** every knowledge gap (any status), worst accuracy first; omit courseId for all courses */
+  getKnowledgeGaps(courseId?: string): Promise<KnowledgeGap[]>;
+  /** flips a gap's status by hand: "mastered" (user agrees it is fixed) or "open" (undo) */
+  setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;
   getTasks(): Promise<Task[]>;
   /** mock mutation: flips a task status in memory (lost on server restart) */

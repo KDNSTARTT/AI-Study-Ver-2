@@ -287,7 +287,16 @@
     "kindDueCards": "Due cards",
     "kindGap": "Knowledge gap",
     "kindRetakeQuiz": "Retake quiz",
-    "kindTask": "Task"
+    "kindTask": "Task",
+    "gapsTitle": "Knowledge gaps",
+    "gapsEmpty": "No open gaps",
+    "gapsEmptyHint": "Take a quiz to surface weak topics and they will show up here.",
+    "gapLastSeen": "Last seen {count, plural, one {# day ago} other {# days ago}}",
+    "gapSeverityHigh": "High",
+    "gapSeverityMedium": "Medium",
+    "gapSeverityLow": "Low",
+    "gapPractice": "Practice this topic",
+    "gapMaster": "Mark as mastered"
   },
   "tasks": {
     "title": "Tasks",

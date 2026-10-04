@@ -47,7 +47,8 @@ interface TopicStats {
  * GAP_ANSWER_WINDOW answers; below GAP_ACCURACY_THRESHOLD it is an open gap
  * (severity high < 50, medium < 60, low < 70), at or above it an existing open
  * row auto-closes. Entries without a topic (earlier attempts) and empty or
- * whitespace topics are skipped — they cannot key a gap.
+ * whitespace topics are skipped — they cannot key a gap; topics are trimmed
+ * before grouping so padded variants of one topic stay one gap.
  */
 export function deriveGaps(
   attempts: GapAttempt[],
@@ -64,8 +65,9 @@ export function deriveGaps(
   );
   for (const attempt of ordered) {
     for (const perQuestion of attempt.perQuestion) {
-      const topic = typeof perQuestion.topic === "string" ? perQuestion.topic : "";
-      if (topic.trim() === "") continue;
+      const raw = typeof perQuestion.topic === "string" ? perQuestion.topic : "";
+      const topic = raw.trim();
+      if (topic === "") continue;
       const key = JSON.stringify([attempt.courseId, topic]);
       let stats = topics.get(key);
       if (!stats) {

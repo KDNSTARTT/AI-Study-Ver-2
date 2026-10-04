@@ -46,6 +46,7 @@ import type {
   Flashcard,
   FocusAction,
   FocusStat,
+  KnowledgeGap,
   Lesson,
   Material,
   MaterialAnalysis,
@@ -595,6 +596,24 @@ export function createSupabaseDataProvider(): DataProvider {
         })),
         { onConflict: "user_id,course_id,topic" },
       );
+    },
+
+    async getKnowledgeGaps(courseId?: string): Promise<KnowledgeGap[]> {
+      const supabase = await db();
+      const query = supabase.from("knowledge_gaps").select("*").order("accuracy_pct");
+      const data = courseId ? await query.eq("course_id", courseId) : await query;
+      return rows<KnowledgeGapRow>(data).map(toKnowledgeGap);
+    },
+
+    async setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      const { error } = await supabase
+        .from("knowledge_gaps")
+        .update({ status })
+        .eq("id", gapId)
+        .eq("user_id", userId);
+      if (error) throw new Error(error.message);
     },
 
     async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
