@@ -2,20 +2,27 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { submitQuizAttemptAction, updateQuizQuestionsAction } from "./quiz";
 
-const { getQuiz, updateQuiz, insertQuizAttempt, recomputeGaps, recordStudySession } = vi.hoisted(
-  () => ({
+const { getQuiz, updateQuiz, insertQuizAttempt, recomputeGaps, recordStudySession, awardXp } =
+  vi.hoisted(() => ({
     getQuiz: vi.fn(),
     updateQuiz: vi.fn(),
     insertQuizAttempt: vi.fn(),
     recomputeGaps: vi.fn(),
     recordStudySession: vi.fn(),
-  }),
-);
+    awardXp: vi.fn(),
+  }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 vi.mock("@/lib/data-provider", () => ({
-  getDataProvider: () => ({ getQuiz, updateQuiz, insertQuizAttempt, recomputeGaps, recordStudySession }),
+  getDataProvider: () => ({
+    getQuiz,
+    updateQuiz,
+    insertQuizAttempt,
+    recomputeGaps,
+    recordStudySession,
+    awardXp,
+  }),
 }));
 
 const QUIZ = {
@@ -96,7 +103,14 @@ describe("submitQuizAttemptAction", () => {
       completedAt: "2025-01-08T10:00:00.000Z",
     });
     recomputeGaps.mockResolvedValue(undefined);
-    recordStudySession.mockResolvedValue(undefined);
+    recordStudySession.mockResolvedValue({
+      id: "s1",
+      courseId: "c1",
+      kind: "quiz",
+      startedAt: "2025-01-08T09:50:00.000Z",
+      minutes: 5,
+    });
+    awardXp.mockResolvedValue(undefined);
   });
 
   it("scores the answers server-side and records the attempt", async () => {
@@ -155,6 +169,13 @@ describe("submitQuizAttemptAction", () => {
     );
   });
 
+  it("awards the quiz XP once, keyed to the recorded session", async () => {
+    await submitQuizAttemptAction("quiz-1", ["0", "false", "2"], 5 * 60_000);
+
+    expect(awardXp).toHaveBeenCalledTimes(1);
+    expect(awardXp).toHaveBeenCalledWith({ source: "quiz", eventKey: "session:s1" });
+  });
+
   it("still returns the attempt when the session write fails", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     recordStudySession.mockRejectedValue(new Error("boom"));
@@ -164,13 +185,15 @@ describe("submitQuizAttemptAction", () => {
     expect(result).toEqual({ ok: true, attempt: expect.objectContaining({ id: "attempt-1" }) });
     expect(errorSpy).toHaveBeenCalled();
     errorSpy.mockRestore();
+    expect(awardXp).not.toHaveBeenCalled();
   });
 
-  it("does not record a session without a positive elapsed duration", async () => {
+  it("does not record a session or award XP without a positive elapsed duration", async () => {
     await submitQuizAttemptAction("quiz-1", ["0", "false", "2"]);
     await submitQuizAttemptAction("quiz-1", ["0", "false", "2"], -60_000);
 
     expect(recordStudySession).not.toHaveBeenCalled();
+    expect(awardXp).not.toHaveBeenCalled();
   });
 
   it("scores null answers as incorrect", async () => {

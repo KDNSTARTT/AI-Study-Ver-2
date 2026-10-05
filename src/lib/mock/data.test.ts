@@ -31,3 +31,39 @@ describe("mock review suggestions parity", () => {
     expect(byKind.stale).toMatchObject({ quizTitle: expect.any(String), count: expect.any(Number), course: expect.any(String) });
   });
 });
+
+// The mock profile is derived from its own recorded rows (sessions + XP
+// ledger), never canned: after a quiz and a review the displayed XP must be a
+// number that actually moved.
+describe("mock gamification parity", () => {
+  it("derives the profile XP and streak from the demo sessions and ledger, not a canned value", async () => {
+    const profile = await mockDataProvider.getProfile();
+
+    // The old canned profile said xp 2340, streak 6/21.
+    expect(profile.xp).not.toBe(2340);
+    expect(profile.streakCurrent).not.toBe(6);
+    // The demo world has one session per day for the last 7 days: a 7-day
+    // streak, one XP rule amount per session.
+    expect(profile.streakCurrent).toBe(7);
+    expect(profile.streakLongest).toBe(7);
+    expect(profile.xp).toBe(10 + 30 + 20 + 10 + 10 + 15 + 30);
+  });
+
+  it("moves the XP total after a quiz and a review, awarding each session once", async () => {
+    const before = (await mockDataProvider.getProfile()).xp;
+
+    const quiz = await mockDataProvider.recordStudySession({ kind: "quiz", elapsedMs: 10 * 60_000 });
+    await mockDataProvider.awardXp({ source: "quiz", eventKey: `session:${quiz.id}` });
+    const afterQuiz = (await mockDataProvider.getProfile()).xp;
+    expect(afterQuiz).toBe(before + 20);
+
+    const review = await mockDataProvider.recordStudySession({ kind: "review", elapsedMs: 5 * 60_000 });
+    await mockDataProvider.awardXp({ source: "review", eventKey: `session:${review.id}` });
+    const afterReview = (await mockDataProvider.getProfile()).xp;
+    expect(afterReview).toBe(afterQuiz + 10);
+
+    // Re-awarding the same event must not add a second award.
+    await mockDataProvider.awardXp({ source: "review", eventKey: `session:${review.id}` });
+    expect((await mockDataProvider.getProfile()).xp).toBe(afterReview);
+  });
+});

@@ -374,21 +374,36 @@ describe("toProfile", () => {
     last_active_date: "2026-10-04",
   };
 
-  it("takes xpThisWeek from the caller (summed from xp_ledger)", () => {
-    expect(toProfile(row, 180)).toEqual({
+  it("takes every activity number from the caller (derived from append-only rows)", () => {
+    expect(
+      toProfile(row, {
+        xp: 300,
+        xpThisWeek: 180,
+        streakCurrent: 5,
+        streakLongest: 12,
+        lastActiveDate: "2026-10-05",
+      }),
+    ).toEqual({
       displayName: "Minh Anh",
-      xp: 2340,
+      xp: 300,
       xpThisWeek: 180,
-      streakCurrent: 6,
-      streakLongest: 14,
-      lastActiveDate: dayIso("2026-10-04"),
+      streakCurrent: 5,
+      streakLongest: 12,
+      lastActiveDate: "2026-10-05",
     });
   });
 
-  it("uses an empty string when the user has never studied", () => {
-    expect(toProfile({ ...row, last_active_date: null }, 0).lastActiveDate).toBe(
-      "",
-    );
+  it("ignores the row's cache columns (xp, streaks, last_active_date)", () => {
+    const profile = toProfile(row, {
+      xp: 0,
+      xpThisWeek: 0,
+      streakCurrent: 0,
+      streakLongest: 0,
+      lastActiveDate: "",
+    });
+    expect(profile.xp).toBe(0);
+    expect(profile.streakCurrent).toBe(0);
+    expect(profile.lastActiveDate).toBe("");
   });
 });
 

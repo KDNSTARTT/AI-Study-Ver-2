@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import LessonBody from "@/components/lessons/lesson-body";
 import LessonFlashcards from "@/components/lessons/lesson-flashcards";
 import LessonQuiz from "@/components/lessons/lesson-quiz";
+import LessonReadTracker from "@/components/lessons/lesson-read-tracker";
 import { getDataProvider } from "@/lib/data-provider";
 import type { ContentSource, Lesson } from "@/lib/types";
 
@@ -52,6 +53,8 @@ export default async function LessonPage({
 
   return (
     <div className="flex flex-col gap-[18px]">
+      <LessonReadTracker courseId={lesson.courseId} />
+
       <Link
         href={backHref}
         className="text-muted hover:text-primary inline-flex w-fit cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"

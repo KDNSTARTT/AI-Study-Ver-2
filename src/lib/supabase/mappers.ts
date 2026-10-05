@@ -352,14 +352,25 @@ export function toKnowledgeGap(row: KnowledgeGapRow): KnowledgeGap {
   };
 }
 
-/** `xpThisWeek` is summed from xp_ledger by the caller, not stored on the profile row. */
-export function toProfile(row: ProfileRow, xpThisWeek: number): Profile {
+/** The profile's activity numbers, derived by the caller from the append-only
+ * rows (XP from the ledger sum, streak and last active day from the recorded
+ * session days) — the profile row's cache columns are never the displayed value. */
+export interface ProfileActivity {
+  xp: number;
+  xpThisWeek: number;
+  streakCurrent: number;
+  streakLongest: number;
+  lastActiveDate: string;
+}
+
+/** `activity` is derived from the append-only rows; the row contributes the display name only. */
+export function toProfile(row: ProfileRow, activity: ProfileActivity): Profile {
   return {
     displayName: row.display_name,
-    xp: row.xp,
-    xpThisWeek,
-    streakCurrent: row.streak_current,
-    streakLongest: row.streak_longest,
-    lastActiveDate: row.last_active_date ? dayIso(row.last_active_date) : "",
+    xp: activity.xp,
+    xpThisWeek: activity.xpThisWeek,
+    streakCurrent: activity.streakCurrent,
+    streakLongest: activity.streakLongest,
+    lastActiveDate: activity.lastActiveDate,
   };
 }

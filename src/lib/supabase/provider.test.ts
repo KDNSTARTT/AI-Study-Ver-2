@@ -839,8 +839,8 @@ describe("createSupabaseDataProvider — reads", () => {
       ],
       quiz_attempts: [attemptRow({ id: "a1", score_pct: 40, completed_at: localNoon(2) })],
       xp_ledger: [
-        { id: "x1", user_id: "u1", amount: 20, awarded_at: localNoon(1), reason: "quiz" },
-        { id: "x2", user_id: "u1", amount: 30, awarded_at: localNoon(2), reason: "quiz" },
+        { id: "x1", user_id: "u1", amount: 20, source: "quiz", description: "session:s1", awarded_at: localNoon(1) },
+        { id: "x2", user_id: "u1", amount: 30, source: "flashcards", description: "session:s2", awarded_at: localNoon(2) },
       ],
     });
     const provider = createSupabaseDataProvider();
@@ -895,8 +895,11 @@ describe("createSupabaseDataProvider — reads", () => {
     ]);
 
     expect(board.completion).toEqual({ pct: 40, doneHours: 1, plannedHours: 2.5 });
-    expect(board.streak).toEqual({ current: 3, longest: 7 });
-    expect(board.xp).toEqual({ total: 120, thisWeek: 50 });
+    expect(board.streak).toEqual({ current: 2, longest: 2 });
+    // Streak is derived from the session days (Jan 6 + 7, today is Jan 8 — the
+    // run is alive through yesterday), not from the cached 3/7 columns.
+    // Total XP is the ledger sum (20 + 30), not the cached 120 on the profile row.
+    expect(board.xp).toEqual({ total: 50, thisWeek: 50 });
   });
 
   it("getDashboard leaves primary null with honest zeros for a fresh user", async () => {
@@ -1844,5 +1847,179 @@ describe("createSupabaseDataProvider — knowledge gaps", () => {
     const rows = (state.tables as Record<string, Row[]>).study_sessions;
     expect(rows.map((r) => r.minutes)).toEqual([1, 5, 120]);
     expect(rows[0].course_id).toBeNull();
+  });
+});
+
+describe("createSupabaseDataProvider — gamification (XP award + profile)", () => {
+  const ledgerRow = (overrides: Row): Row => ({
+    id: "x1",
+    user_id: "u1",
+    amount: 20,
+    source: "quiz",
+    description: "session:s1",
+    awarded_at: localNoon(1),
+    ...overrides,
+  });
+
+  it("recordStudySession returns the recorded session with its generated id", async () => {
+    setTables({ profiles: [profileRow], study_sessions: [] });
+    const provider = createSupabaseDataProvider();
+
+    const session = await provider.recordStudySession({
+      kind: "quiz",
+      elapsedMs: 10 * 60_000,
+      courseId: "c1",
+    });
+
+    const row = rowAt("study_sessions", 0);
+    expect(session.id).toBe(row.id);
+    expect(session.kind).toBe("quiz");
+    expect(session.courseId).toBe("c1");
+    expect(session.minutes).toBe(10);
+    expect(session.startedAt).toBe(String(row.started_at));
+  });
+
+  it("awardXp appends one ledger row with the rule amount and the event key", async () => {
+    setTables({ profiles: [profileRow], study_sessions: [], xp_ledger: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.awardXp({ source: "quiz", eventKey: "session:s1" });
+
+    const row = rowAt("xp_ledger", 0);
+    expect(row.user_id).toBe("u1");
+    expect(row.amount).toBe(20);
+    expect(row.source).toBe("quiz");
+    expect(row.description).toBe("session:s1");
+  });
+
+  it("awardXp is a no-op for an event it already awarded (the table has no unique constraint)", async () => {
+    setTables({ profiles: [profileRow], study_sessions: [], xp_ledger: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.awardXp({ source: "review", eventKey: "session:s1" });
+    await provider.awardXp({ source: "review", eventKey: "session:s1" });
+
+    expect((state.tables as Record<string, Row[]>).xp_ledger).toHaveLength(1);
+  });
+
+  it("awardXp keys the guard on source + eventKey, so another kind or event still awards", async () => {
+    setTables({ profiles: [profileRow], study_sessions: [], xp_ledger: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.awardXp({ source: "review", eventKey: "session:s1" });
+    await provider.awardXp({ source: "quiz", eventKey: "session:s1" });
+    await provider.awardXp({ source: "review", eventKey: "session:s2" });
+
+    expect((state.tables as Record<string, Row[]>).xp_ledger).toHaveLength(3);
+  });
+
+  it("awardXp refreshes the profile cache from the ledger and the session days", async () => {
+    setTables({
+      // The cached columns are stale: xp 120, streak 3/7 from an older sync.
+      profiles: [profileRow],
+      study_sessions: [
+        { id: "s2", user_id: "u1", course_id: "c1", kind: "review", minutes: 30, started_at: localNoon(2) },
+        { id: "s1", user_id: "u1", course_id: "c1", kind: "quiz", minutes: 30, started_at: localNoon(3) },
+      ],
+      xp_ledger: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    await provider.awardXp({ source: "quiz", eventKey: "session:s1" });
+
+    const updated = rowAt("profiles", 0);
+    expect(updated.xp).toBe(20);
+    // Consecutive days yesterday + today: current 2, longest 2.
+    expect(updated.streak_current).toBe(2);
+    expect(updated.streak_longest).toBe(2);
+    expect(updated.last_active_date).toBe("2025-01-08");
+  });
+
+  it("getProfile reads total XP from the ledger sum, not the cached column", async () => {
+    setTables({
+      profiles: [profileRow], // cached xp 120
+      xp_ledger: [
+        ledgerRow({ id: "x1", amount: 20, awarded_at: localNoon(1) }),
+        ledgerRow({
+          id: "x2",
+          amount: 10,
+          source: "lesson",
+          description: "session:s2",
+          awarded_at: localNoon(-2),
+        }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const profile = await provider.getProfile();
+
+    expect(profile.xp).toBe(30);
+    // Only the Monday 2025-01-06 row falls inside the week (Sunday 2025-01-05).
+    expect(profile.xpThisWeek).toBe(20);
+    // No sessions recorded: the streak reads 0 even though the cache says 3/7.
+    expect(profile.streakCurrent).toBe(0);
+    expect(profile.streakLongest).toBe(0);
+    expect(profile.lastActiveDate).toBe("");
+  });
+
+  it("getProfile derives the streak from the session days, not the cached columns", async () => {
+    setTables({
+      profiles: [profileRow], // cached streak 3/7, last_active_date 2025-01-08
+      study_sessions: [
+        { id: "s1", user_id: "u1", course_id: "c1", kind: "quiz", minutes: 30, started_at: localNoon(-3) },
+        { id: "s2", user_id: "u1", course_id: "c1", kind: "review", minutes: 30, started_at: localNoon(-4) },
+        { id: "s3", user_id: "u1", course_id: "c1", kind: "review", minutes: 30, started_at: localNoon(-5) },
+      ],
+      xp_ledger: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const profile = await provider.getProfile();
+
+    // The last session was Jan 2 (localNoon(-3)) — six days before "today"
+    // (Jan 8): the current run is broken, the longest was 3 (Dec 31 + Jan 1 + 2).
+    // The cached 3/7 is ignored.
+    expect(profile.streakCurrent).toBe(0);
+    expect(profile.streakLongest).toBe(3);
+    expect(profile.lastActiveDate).toBe("2025-01-02");
+  });
+
+  it("getProfile keeps a run that ended yesterday alive", async () => {
+    setTables({
+      profiles: [profileRow],
+      study_sessions: [
+        { id: "s1", user_id: "u1", course_id: "c1", kind: "review", minutes: 30, started_at: localNoon(2) },
+      ],
+      xp_ledger: [],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const profile = await provider.getProfile();
+
+    // localNoon(2) is Jan 7, yesterday: the run is alive at 1.
+    expect(profile.streakCurrent).toBe(1);
+    expect(profile.streakLongest).toBe(1);
+    expect(profile.lastActiveDate).toBe("2025-01-07");
+  });
+
+  it("getDashboard reports the ledger sum as total XP", async () => {
+    setTables({
+      profiles: [profileRow],
+      xp_ledger: [
+        ledgerRow({ id: "x1", amount: 20, awarded_at: localNoon(1) }),
+        ledgerRow({
+          id: "x2",
+          amount: 10,
+          source: "lesson",
+          description: "session:s2",
+          awarded_at: localNoon(-2),
+        }),
+      ],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const board = await provider.getDashboard();
+
+    expect(board.xp).toEqual({ total: 30, thisWeek: 20 });
   });
 });

@@ -6,6 +6,13 @@ import type { DataProvider } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { deriveGaps } from "../gaps";
 import { scoreFocus } from "../focus";
+import {
+  XP_PER_SESSION_KIND,
+  dayIsoOf,
+  startOfLocalWeek,
+  streakFromSessionDays,
+  xpEventKey,
+} from "../gamification";
 import { minutesFromElapsed } from "../sessions";
 import type {
   Course,
@@ -16,6 +23,7 @@ import type {
   Lesson,
   Material,
   MaterialAnalysis,
+  Profile,
   QuizAttempt,
   ProgressData,
   Quiz,
@@ -925,6 +933,22 @@ const studySessions: StudySession[] = [
   { id: "ses-7", courseId: "course-calc2", kind: "flashcards", startedAt: isoDate(0), minutes: 12 },
 ];
 
+// ---------- XP ledger (seeded: one award per demo session, same guard format as the real provider) ----------
+
+const xpLedger: Array<{
+  id: string;
+  amount: number;
+  source: SessionKind;
+  description: string;
+  awardedAt: string;
+}> = studySessions.map((session) => ({
+  id: `xp-${session.id}`,
+  amount: XP_PER_SESSION_KIND[session.kind],
+  source: session.kind,
+  description: xpEventKey(session.id),
+  awardedAt: session.startedAt,
+}));
+
 // ---------- Knowledge gaps ----------
 
 const knowledgeGaps: KnowledgeGap[] = [
@@ -966,16 +990,31 @@ const weeklyHours: DayHours[] = WEEK_HOURS.map((hours, i) => {
   return { date: isoDate(-daysAgo), label: todayLabel(daysAgo), hours };
 });
 
-// ---------- Profile ----------
+// ---------- Profile (derived from the demo rows — nothing canned) ----------
 
-const profile = {
-  displayName: "Minh Anh",
-  xp: 2340,
-  xpThisWeek: 180,
-  streakCurrent: 6,
-  streakLongest: 21,
-  lastActiveDate: isoDate(0),
-};
+const profileName = "Minh Anh";
+
+function derivedProfile(): Profile {
+  const weekStart = startOfLocalWeek(new Date()).getTime();
+  let xp = 0;
+  let xpThisWeek = 0;
+  for (const row of xpLedger) {
+    xp += row.amount;
+    if (new Date(row.awardedAt).getTime() >= weekStart) xpThisWeek += row.amount;
+  }
+  const days = studySessions.map((s) => dayIsoOf(s.startedAt));
+  const streak = streakFromSessionDays(days, dayIsoOf(new Date().toISOString()));
+  const today = dayIsoOf(new Date().toISOString());
+  const lastActiveDate = days.length > 0 ? days.sort()[days.length - 1] : today;
+  return {
+    displayName: profileName,
+    xp,
+    xpThisWeek,
+    streakCurrent: streak.current,
+    streakLongest: streak.longest,
+    lastActiveDate,
+  };
+}
 
 // ---------- Provider ----------
 
@@ -998,6 +1037,7 @@ let userCardCount = 0;
 let userQuizCount = 0;
 let userGapCount = 0;
 let userSessionCount = 0;
+let userXpCount = 0;
 /** attempts recorded this session; feeds recomputeGaps (lost on server restart) */
 const userQuizAttempts: QuizAttempt[] = [];
 
@@ -1010,7 +1050,7 @@ const ACCURACY_BY_COURSE: Record<string, number | null> = {
 
 export const mockDataProvider: DataProvider = {
   async getProfile() {
-    return profile;
+    return derivedProfile();
   },
 
   async createCourse(input) {
@@ -1049,6 +1089,7 @@ export const mockDataProvider: DataProvider = {
   },
 
   async getDashboard(): Promise<DashboardData> {
+    const profile = derivedProfile();
     const deadlines = [
       ...tasks
         .filter((t) => t.status !== "done" && daysLeft(t.deadline) >= 0)
@@ -1399,14 +1440,32 @@ export const mockDataProvider: DataProvider = {
     kind: SessionKind;
     elapsedMs: number;
     courseId?: string;
-  }): Promise<void> {
+  }): Promise<StudySession> {
     const minutes = minutesFromElapsed(input.elapsedMs);
-    studySessions.push({
+    const session: StudySession = {
       id: `ses-user-${++userSessionCount}`,
       courseId: input.courseId,
       kind: input.kind,
       startedAt: new Date(Date.now() - minutes * 60_000).toISOString(),
       minutes,
+    };
+    studySessions.push(session);
+    return session;
+  },
+
+  async awardXp(input: { source: SessionKind; eventKey: string }): Promise<void> {
+    // Same app-level double-award guard as the real provider (no unique
+    // constraint on the ledger): one row per source + event key.
+    const exists = xpLedger.some(
+      (row) => row.source === input.source && row.description === input.eventKey,
+    );
+    if (exists) return;
+    xpLedger.push({
+      id: `xp-user-${++userXpCount}`,
+      amount: XP_PER_SESSION_KIND[input.source],
+      source: input.source,
+      description: input.eventKey,
+      awardedAt: new Date().toISOString(),
     });
   },
 

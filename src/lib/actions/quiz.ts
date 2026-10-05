@@ -10,6 +10,7 @@ import {
 } from "@/lib/ai/schemas";
 import { isAnswerCorrect } from "@/lib/quiz";
 import { getDataProvider } from "@/lib/data-provider";
+import { xpEventKey } from "@/lib/gamification";
 import type { QuizAttempt } from "@/lib/types";
 
 export type UpdateQuizQuestionsActionError = "invalidQuestions" | "unknown";
@@ -124,15 +125,16 @@ export async function submitQuizAttemptAction(
     const elapsed = Number(elapsedMs);
     if (Number.isFinite(elapsed) && elapsed > 0) {
       try {
-        await provider.recordStudySession({
+        const session = await provider.recordStudySession({
           kind: "quiz",
           elapsedMs: elapsed,
           courseId: quiz.courseId,
         });
+        await provider.awardXp({ source: "quiz", eventKey: xpEventKey(session.id) });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(
-          `[submitQuizAttemptAction] session record failed for course ${quiz.courseId}: ${message}`,
+          `[submitQuizAttemptAction] session record or XP award failed for course ${quiz.courseId}: ${message}`,
         );
       }
     }

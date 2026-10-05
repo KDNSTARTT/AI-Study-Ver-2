@@ -15,6 +15,7 @@ import type {
   SessionKind,
   SrsRating,
   StudyPlanEntry,
+  StudySession,
   Task,
 } from "./types";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
@@ -140,11 +141,20 @@ export interface DataProvider {
   setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void>;
   getProgress(): Promise<ProgressData>;
   /**
-   * append-only: records one measured study session. The client reports the
-   * elapsed milliseconds; the server clamps minutes to 1–120 and derives
-   * started_at from the clamped duration (the client clock is untrusted).
+   * append-only: records one measured study session and returns it. The client
+   * reports the elapsed milliseconds; the server clamps minutes to 1–120 and
+   * derives started_at from the clamped duration (the client clock is
+   * untrusted). The returned id is the award event key (see awardXp).
    */
-  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string }): Promise<void>;
+  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string }): Promise<StudySession>;
+  /**
+   * Awards the XP rule for one study event: appends one xp_ledger row (amount
+   * from the rule table) and refreshes the profiles cache columns. The
+   * double-award guard is app-level (xp_ledger has no unique constraint): an
+   * award whose source + eventKey already has a ledger row is a no-op, so
+   * re-submitting an event can never add a second row.
+   */
+  awardXp(input: { source: SessionKind; eventKey: string }): Promise<void>;
 }
 
 // The mode switch: env decides which world the whole app reads from. Real mode

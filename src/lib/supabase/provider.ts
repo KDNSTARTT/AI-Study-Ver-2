@@ -10,6 +10,12 @@ import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from 
 import { daysUntil } from "../dates";
 import { deriveGaps, GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "../gaps";
 import { scoreFocus } from "../focus";
+import {
+  XP_PER_SESSION_KIND,
+  dayIsoOf,
+  startOfLocalWeek,
+  streakFromSessionDays,
+} from "../gamification";
 import { minutesFromElapsed } from "../sessions";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
@@ -32,6 +38,7 @@ import {
   type LessonRow,
   type MaterialAnalysisRow,
   type MaterialRow,
+  type ProfileActivity,
   type ProfileRow,
   type QuizAttemptRow,
   type QuizRow,
@@ -57,6 +64,7 @@ import type {
   SessionKind,
   SrsRating,
   StudyPlanEntry,
+  StudySession,
   Task,
 } from "../types";
 
@@ -64,17 +72,12 @@ const WEEKDAY_LABELS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"] as const;
 
 /** Sunday-first start of the current week — the VN convention the mock uses. */
 function startOfWeek(): Date {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - d.getDay());
-  return d;
+  return startOfLocalWeek(new Date());
 }
 
 /** Local-time ISO day (YYYY-MM-DD) for a Date. */
 function localDayIso(date: Date): string {
-  const m = `${date.getMonth() + 1}`.padStart(2, "0");
-  const d = `${date.getDate()}`.padStart(2, "0");
-  return `${date.getFullYear()}-${m}-${d}`;
+  return dayIsoOf(date.toISOString());
 }
 
 function round1(value: number): number {
@@ -116,14 +119,71 @@ export function createSupabaseDataProvider(): DataProvider {
     return row;
   }
 
-  async function xpThisWeek(supabase: SupabaseClient): Promise<number> {
-    const ledger = rows<{ amount: number }>(
-      await supabase
-        .from("xp_ledger")
-        .select("amount")
-        .gte("awarded_at", startOfWeek().toISOString()),
+  /** Total and this-week XP, both summed from the append-only ledger — never
+   * read from the profiles cache columns. */
+  async function xpTotals(supabase: SupabaseClient): Promise<{ total: number; thisWeek: number }> {
+    const ledger = rows<{ amount: number; awarded_at: string }>(
+      await supabase.from("xp_ledger").select("amount, awarded_at"),
     );
-    return ledger.reduce((sum, r) => sum + r.amount, 0);
+    const weekStart = startOfWeek().getTime();
+    let total = 0;
+    let thisWeek = 0;
+    for (const row of ledger) {
+      total += row.amount;
+      if (new Date(row.awarded_at).getTime() >= weekStart) thisWeek += row.amount;
+    }
+    return { total, thisWeek };
+  }
+
+  /** Derives the profile's activity numbers from the append-only rows: XP
+   * totals from the ledger, streak and last active day from the recorded
+   * session days. This is the read path — the profiles cache columns are
+   * written on award but never the displayed value. */
+  async function deriveProfileActivity(supabase: SupabaseClient): Promise<ProfileActivity> {
+    const [totals, sessionData] = await Promise.all([
+      xpTotals(supabase),
+      supabase.from("study_sessions").select("started_at"),
+    ]);
+    const days = [
+      ...new Set(
+        rows<{ started_at: string }>(sessionData).map((r) => localDayIso(new Date(r.started_at))),
+      ),
+    ].sort();
+    const streak = streakFromSessionDays(days, localDayIso(new Date()));
+    return {
+      xp: totals.total,
+      xpThisWeek: totals.thisWeek,
+      streakCurrent: streak.current,
+      streakLongest: streak.longest,
+      lastActiveDate: days.length > 0 ? days[days.length - 1] : "",
+    };
+  }
+
+  /** Recomputes the profiles cache columns from their append-only sources: XP
+   * from the ledger sum, streaks from the recorded session days. The cache is
+   * never the displayed value (reads sum the ledger again). */
+  async function refreshProfileCache(supabase: SupabaseClient, userId: string): Promise<void> {
+    const [ledgerData, sessionData] = await Promise.all([
+      supabase.from("xp_ledger").select("amount"),
+      supabase.from("study_sessions").select("started_at"),
+    ]);
+    const total = rows<{ amount: number }>(ledgerData).reduce((sum, r) => sum + r.amount, 0);
+    const days = [
+      ...new Set(
+        rows<{ started_at: string }>(sessionData).map((r) => localDayIso(new Date(r.started_at))),
+      ),
+    ];
+    const streak = streakFromSessionDays(days, localDayIso(new Date()));
+    const { error } = await supabase
+      .from("profiles")
+      .update({
+        xp: total,
+        streak_current: streak.current,
+        streak_longest: streak.longest,
+        last_active_date: localDayIso(new Date()),
+      })
+      .eq("id", userId);
+    if (error) throw new Error(error.message);
   }
 
   /** Weekly hours, Sunday-first, summed from study_sessions. */
@@ -145,7 +205,11 @@ export function createSupabaseDataProvider(): DataProvider {
   return {
     async getProfile() {
       const supabase = await db();
-      return toProfile(await currentProfile(supabase), await xpThisWeek(supabase));
+      const [profile, activity] = await Promise.all([
+        currentProfile(supabase),
+        deriveProfileActivity(supabase),
+      ]);
+      return toProfile(profile, activity);
     },
 
     async getCourses(): Promise<Course[]> {
@@ -630,18 +694,58 @@ export function createSupabaseDataProvider(): DataProvider {
       kind: SessionKind;
       elapsedMs: number;
       courseId?: string;
-    }): Promise<void> {
+    }): Promise<StudySession> {
       const supabase = await db();
       const userId = await currentUserId(supabase);
       const minutes = minutesFromElapsed(input.elapsedMs);
-      const { error } = await supabase.from("study_sessions").insert({
-        user_id: userId,
-        course_id: input.courseId ?? null,
+      const startedAt = new Date(Date.now() - minutes * 60_000).toISOString();
+      const inserted = maybeOne(
+        await supabase
+          .from("study_sessions")
+          .insert({
+            user_id: userId,
+            course_id: input.courseId ?? null,
+            kind: input.kind,
+            started_at: startedAt,
+            minutes,
+          })
+          .select("id")
+          .maybeSingle(),
+      ) as { id: string } | null;
+      if (!inserted) throw new Error("Session insert returned no row");
+      return {
+        id: inserted.id,
+        courseId: input.courseId,
         kind: input.kind,
-        started_at: new Date(Date.now() - minutes * 60_000).toISOString(),
+        startedAt,
         minutes,
+      };
+    },
+
+    async awardXp(input: { source: SessionKind; eventKey: string }): Promise<void> {
+      const supabase = await db();
+      const userId = await currentUserId(supabase);
+      // App-level double-award guard: xp_ledger has no unique constraint, so
+      // "one ledger row per event" is checked here before inserting. Like
+      // every read, it is RLS-scoped to the signed-in user.
+      const existing = rows<{ id: string }>(
+        await supabase
+          .from("xp_ledger")
+          .select("id")
+          .eq("source", input.source)
+          .eq("description", input.eventKey)
+          .limit(1),
+      );
+      if (existing.length > 0) return;
+
+      const { error } = await supabase.from("xp_ledger").insert({
+        user_id: userId,
+        amount: XP_PER_SESSION_KIND[input.source],
+        source: input.source,
+        description: input.eventKey,
       });
       if (error) throw new Error(error.message);
+      await refreshProfileCache(supabase, userId);
     },
 
     async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
@@ -837,7 +941,7 @@ export function createSupabaseDataProvider(): DataProvider {
       const todayKey = localDayIso(now);
       const weekStartKey = localDayIso(startOfWeek());
 
-      const [courseData, taskData, planData, cardData, sessionData, attemptData, gapData, profile] =
+      const [courseData, taskData, planData, cardData, sessionData, attemptData, gapData] =
         await Promise.all([
           supabase.from("courses").select("*").order("created_at"),
           supabase.from("tasks").select("*").order("deadline"),
@@ -853,7 +957,6 @@ export function createSupabaseDataProvider(): DataProvider {
             .order("completed_at", { ascending: false })
             .limit(1),
           supabase.from("knowledge_gaps").select("*"),
-          currentProfile(supabase),
         ]);
 
       const courses = rows<CourseRow>(courseData).map(toCourse);
@@ -914,8 +1017,7 @@ export function createSupabaseDataProvider(): DataProvider {
 
       // Real scoring: gaps, due cards, exam proximity, task
       // deadlines and the week's plan compete; no AI call involved.
-      const todayFocus = scoreFocus({
-        now,
+      const todayFocus = scoreFocus({        now,
         courses: courses.map((c) => ({
           id: c.id,
           name: c.name,
@@ -928,6 +1030,7 @@ export function createSupabaseDataProvider(): DataProvider {
         dueCards: [...dueByCourse].map(([courseId, count]) => ({ courseId, count })),
         lastAttemptPct: lastAttempt ? Math.round(lastAttempt.score_pct) : null,
       });
+      const activity = await deriveProfileActivity(supabase);
 
       return {
         todayFocus,
@@ -950,8 +1053,11 @@ export function createSupabaseDataProvider(): DataProvider {
           doneHours: round1(doneMinutes / 60),
           plannedHours: round1(plannedMinutes / 60),
         },
-        streak: { current: profile.streak_current, longest: profile.streak_longest },
-        xp: { total: profile.xp, thisWeek: await xpThisWeek(supabase) },
+        streak: {
+          current: activity.streakCurrent,
+          longest: activity.streakLongest,
+        },
+        xp: { total: activity.xp, thisWeek: activity.xpThisWeek },
       };
     },
 
