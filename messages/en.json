@@ -27,7 +27,8 @@
     "review": "Review",
     "plan": "Study plan",
     "tasks": "Tasks",
-    "progress": "Progress"
+    "progress": "Progress",
+    "tutor": "AI Tutor"
   },
   "topbar": {
     "streakDays": "{count, plural, one {# day} other {# days}}",
@@ -441,6 +442,21 @@
     "achLevel2Desc": "Reach 500 XP",
     "achHours10": "Ten hours in",
     "achHours10Desc": "Accumulate 10 hours of study"
+  },
+  "tutor": {
+    "title": "AI Tutor",
+    "subtitle": "Ask questions grounded in your course materials.",
+    "courseLabel": "Course",
+    "placeholder": "Type a question about this course…",
+    "send": "Send",
+    "sending": "Thinking…",
+    "suggest1": "Explain the key concepts of this course",
+    "suggest2": "Give me a few practice questions",
+    "suggest3": "Which parts are easy to mix up?",
+    "errorAi": "The tutor failed to answer. Try again.",
+    "errorInvalid": "The question is empty or too long.",
+    "errorUnknown": "Could not read the course content.",
+    "emptyCourses": "Create a course and analyze materials before using the tutor."
   },
   "auth": {
     "signInTitle": "Sign in",

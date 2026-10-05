@@ -1560,3 +1560,8 @@ export const mockDataProvider: DataProvider = {
     };
   },
 };
+
+/** Canned tutor reply: mock mode has no gateway, the chat stays walkable. */
+export function mockCannedTutorReply(): string {
+  return "Chế độ demo chưa gọi AI thật. Ở chế độ thật, mình sẽ trả lời dựa trên phần phân tích tài liệu và dàn bài bài học của môn này: giải thích khái niệm, tạo câu hỏi ôn tập và chỉ ra những điểm dễ nhầm lẫn.";
+}

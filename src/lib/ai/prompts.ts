@@ -2,7 +2,7 @@
 // content language follows the material text (see the plan decision), and the
 // meta rules (JSON shape, repair behavior) live in src/lib/ai/chat.ts.
 
-import { sampleText } from "./chat";
+import { sampleText, type ChatTextTurn } from "./chat";
 import type { AnalysisResult } from "./schemas";
 
 /** Normalizes raw extracted text into the analysis input: trimmed and capped at the 24k sampled budget. */
@@ -119,5 +119,133 @@ export function buildQuizMessages(
       ...scope,
     ].join("\n"),
     user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
+  };
+}
+
+// ---------- AI Tutor (text mode, grounded, no persistence) ----------
+
+export interface TutorAnalysis {
+  materialName: string;
+  summary: string;
+  topics: string[];
+  keyConcepts: string[];
+}
+
+export interface TutorLessonOutline {
+  title: string;
+  summary: string;
+  sections: { heading: string; keyPoints: string[] }[];
+}
+
+export interface TutorContext {
+  courseName: string;
+  analyses: TutorAnalysis[];
+  lessons: TutorLessonOutline[];
+}
+
+/*
+ * Hard caps keep one tutor turn bounded no matter how large the course is:
+ * counts and per-string lengths are clamped before they reach the prompt.
+ */
+export const TUTOR_MAX_ANALYSES = 6;
+export const TUTOR_MAX_LESSONS = 6;
+export const TUTOR_MAX_SECTIONS_PER_LESSON = 6;
+export const TUTOR_MAX_KEYPOINTS_PER_SECTION = 3;
+export const TUTOR_MAX_HISTORY_TURNS = 10;
+export const TUTOR_MATERIAL_NAME_CHARS = 120;
+export const TUTOR_SUMMARY_CHARS = 400;
+export const TUTOR_TOPIC_CHARS = 60;
+export const TUTOR_CONCEPT_CHARS = 160;
+export const TUTOR_TITLE_CHARS = 120;
+export const TUTOR_LESSON_SUMMARY_CHARS = 200;
+export const TUTOR_HEADING_CHARS = 120;
+export const TUTOR_KEYPOINT_CHARS = 140;
+export const TUTOR_TURN_CHARS = 1_500;
+/** Whole-prompt ceiling the unit test holds the rendered system message to.
+ * Worst case with the caps above (6 analyses x ~2.1k + 6 lessons x ~3.6k +
+ * labels) lands near 37k, so 40k chars (~10k tokens) is the honest ceiling. */
+export const TUTOR_MAX_CONTEXT_CHARS = 40_000;
+
+/** Trims and hard-caps one context string, marking the cut with an ellipsis. */
+export function capTutorText(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function capTutorList(values: string[], maxItems: number, maxChars: number): string[] {
+  return values
+    .slice(0, maxItems)
+    .map((value) => capTutorText(value, maxChars))
+    .filter((value) => value.length > 0);
+}
+
+export function buildTutorMessages(input: {
+  context: TutorContext;
+  history: { role: "user" | "assistant"; content: string }[];
+  message: string;
+}): { system: string; messages: ChatTextTurn[] } {
+  const context = input.context;
+
+  const analysisLines = context.analyses
+    .slice(0, TUTOR_MAX_ANALYSES)
+    .map((analysis) => {
+      const topics = capTutorList(analysis.topics, 8, TUTOR_TOPIC_CHARS);
+      const concepts = capTutorList(analysis.keyConcepts, 8, TUTOR_CONCEPT_CHARS);
+      return [
+        `- Material "${capTutorText(analysis.materialName, TUTOR_MATERIAL_NAME_CHARS)}"`,
+        `  Summary: ${capTutorText(analysis.summary, TUTOR_SUMMARY_CHARS)}`,
+        topics.length > 0 ? `  Topics: ${topics.join("; ")}` : null,
+        concepts.length > 0 ? `  Key concepts: ${concepts.join("; ")}` : null,
+      ]
+        .filter((line): line is string => line !== null)
+        .join("\n");
+    });
+
+  const lessonLines = context.lessons
+    .slice(0, TUTOR_MAX_LESSONS)
+    .map((lesson) => {
+      const sections = lesson.sections
+        .slice(0, TUTOR_MAX_SECTIONS_PER_LESSON)
+        .map((section) => {
+          const keyPoints = capTutorList(section.keyPoints, TUTOR_MAX_KEYPOINTS_PER_SECTION, TUTOR_KEYPOINT_CHARS);
+          const detail = keyPoints.length > 0 ? ` (${keyPoints.join("; ")})` : "";
+          return `    - ${capTutorText(section.heading, TUTOR_HEADING_CHARS)}${detail}`;
+        });
+      return [
+        `- Lesson "${capTutorText(lesson.title, TUTOR_TITLE_CHARS)}": ${capTutorText(lesson.summary, TUTOR_LESSON_SUMMARY_CHARS)}`,
+        ...sections,
+      ].join("\n");
+    });
+
+  const hasMaterial = analysisLines.length > 0 || lessonLines.length > 0;
+  const contextBlock = hasMaterial
+    ? [
+        "Course context (analyses of the course materials, then lesson outlines):",
+        ...(analysisLines.length > 0 ? ["Materials:", ...analysisLines] : []),
+        ...(lessonLines.length > 0 ? ["Lessons:", ...lessonLines] : []),
+      ].join("\n")
+    : "No material has been analyzed for this course yet; say so when the student asks about course content.";
+
+  const system = [
+    `You are AI Study's tutor for the course "${capTutorText(context.courseName, 160)}". You answer the student's questions in a one-on-one chat.`,
+    "Rules:",
+    "- Ground every answer in the course context below. When the answer is not in it, say so plainly before adding anything from general knowledge.",
+    "- Keep answers concise: a few short paragraphs or a short list. No markdown headings, no citations.",
+    "- Reply in the same language the student writes in.",
+    "",
+    contextBlock,
+  ].join("\n");
+
+  const history = input.history
+    .slice(-TUTOR_MAX_HISTORY_TURNS)
+    .map((turn) => ({
+      role: turn.role === "assistant" ? ("assistant" as const) : ("user" as const),
+      content: capTutorText(turn.content, TUTOR_TURN_CHARS),
+    }));
+
+  return {
+    system,
+    messages: [...history, { role: "user", content: capTutorText(input.message, TUTOR_TURN_CHARS) }],
   };
 }

@@ -16,6 +16,7 @@ import {
   GraduationCap,
   HouseSimple,
   ListChecks,
+  Chats,
 } from "@phosphor-icons/react/dist/ssr";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -42,6 +43,7 @@ const STUDY_ITEMS: NavItem[] = [
   { href: "/lessons", labelKey: "lessons", Icon: BookOpenText },
   { href: "/review/flashcards", labelKey: "flashcards", Icon: Cards },
   { href: "/review", labelKey: "review", Icon: ArrowsClockwise },
+  { href: "/tutor", labelKey: "tutor", Icon: Chats },
 ];
 
 const TRACKING_ITEMS: NavItem[] = [

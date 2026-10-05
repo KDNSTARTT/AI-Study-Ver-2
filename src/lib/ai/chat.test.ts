@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   AIError,
   chatJSON,
+  chatText,
   extractMessageContent,
   parseJSONReply,
   sampleText,
@@ -305,5 +306,93 @@ describe("chatJSON", () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain("AI_API_KEY");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// ---------- chatText (fetch stubbed, config from env) ----------
+
+describe("chatText", () => {
+  beforeEach(() => {
+    for (const [key, value] of Object.entries(ENV)) process.env[key] = value;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts the conversation without JSON mode and returns the raw content", async () => {
+    const fetchMock = stubFetch(async () => modelReply("Xin chào! Đây là câu trả lời."));
+
+    const reply = await chatText({
+      system: "you are a tutor",
+      messages: [
+        { role: "user", content: "Câu hỏi 1" },
+        { role: "assistant", content: "Trả lời 1" },
+        { role: "user", content: "Câu hỏi 2" },
+      ],
+    });
+
+    expect(reply).toBe("Xin chào! Đây là câu trả lời.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.example.com/v1/chat/completions");
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer test-key");
+    const body = JSON.parse(init.body as string);
+    // Text mode must NOT request a JSON object: the tutor replies in prose.
+    expect(body.response_format).toBeUndefined();
+    expect(body.messages).toEqual([
+      { role: "system", content: "you are a tutor" },
+      { role: "user", content: "Câu hỏi 1" },
+      { role: "assistant", content: "Trả lời 1" },
+      { role: "user", content: "Câu hỏi 2" },
+    ]);
+  });
+
+  it("uses AI_MODEL_FAST when fast is set", async () => {
+    const fetchMock = stubFetch(async () => modelReply("ok"));
+
+    await chatText({ system: "s", messages: [{ role: "user", content: "q" }], fast: true });
+
+    const body = JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(body.model).toBe("test-model-fast");
+  });
+
+  it("throws a request AIError on an empty reply (no schema retry exists in text mode)", async () => {
+    stubFetch(async () => modelReply(""));
+
+    const error = await chatText({ system: "s", messages: [{ role: "user", content: "q" }] }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(error).toBeInstanceOf(AIError);
+    expect((error as AIError).kind).toBe("request");
+  });
+
+  it("maps a provider timeout to the timeout AIError kind", async () => {
+    stubFetch(async () => {
+      throw Object.assign(new Error("The operation was aborted due to timeout"), {
+        name: "TimeoutError",
+      });
+    });
+
+    const error = await chatText({ system: "s", messages: [{ role: "user", content: "q" }] }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(error).toBeInstanceOf(AIError);
+    expect((error as AIError).kind).toBe("timeout");
+  });
+
+  it("maps a non-OK provider response to a request AIError", async () => {
+    stubFetch(async () => ({ ok: false, status: 502, text: async () => "bad gateway" }));
+
+    const error = await chatText({ system: "s", messages: [{ role: "user", content: "q" }] }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(error).toBeInstanceOf(AIError);
+    expect((error as AIError).kind).toBe("request");
+    expect((error as AIError).status).toBe(502);
   });
 });

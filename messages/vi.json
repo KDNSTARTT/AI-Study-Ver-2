@@ -27,7 +27,8 @@
     "review": "Ôn tập",
     "plan": "Kế hoạch",
     "tasks": "Nhiệm vụ",
-    "progress": "Tiến độ"
+    "progress": "Tiến độ",
+    "tutor": "Trợ lý AI"
   },
   "topbar": {
     "streakDays": "{count, plural, one {# ngày} other {# ngày}}",
@@ -441,6 +442,21 @@
     "achLevel2Desc": "Đạt 500 XP",
     "achHours10": "10 giờ học",
     "achHours10Desc": "Tích lũy 10 giờ học"
+  },
+  "tutor": {
+    "title": "Trợ lý AI",
+    "subtitle": "Hỏi đáp dựa trên tài liệu môn học của bạn.",
+    "courseLabel": "Môn học",
+    "placeholder": "Nhập câu hỏi về môn này…",
+    "send": "Gửi",
+    "sending": "Đang trả lời…",
+    "suggest1": "Giải thích khái niệm chính của môn này",
+    "suggest2": "Tạo cho tôi vài câu hỏi ôn tập",
+    "suggest3": "Những điểm nào dễ nhầm lẫn?",
+    "errorAi": "Trợ lý gặp lỗi khi trả lời. Thử lại nhé.",
+    "errorInvalid": "Câu hỏi trống hoặc quá dài.",
+    "errorUnknown": "Không đọc được nội dung môn học.",
+    "emptyCourses": "Tạo một môn học và phân tích tài liệu trước khi dùng trợ lý."
   },
   "auth": {
     "signInTitle": "Đăng nhập",

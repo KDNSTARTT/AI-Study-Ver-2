@@ -121,7 +121,7 @@ export async function chatJSON<S extends z.ZodType>(options: ChatJSONOptions<S>)
   ];
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const content = await request(model, messages, config);
+    const content = await request(model, messages, config, true);
     const parsed = parseJSONReply(content, options.schema);
     if (parsed.ok) return parsed.data;
     if (attempt === MAX_ATTEMPTS) {
@@ -136,7 +136,44 @@ export async function chatJSON<S extends z.ZodType>(options: ChatJSONOptions<S>)
   throw new AIError("schema", "unreachable: retry loop exited without a result");
 }
 
-async function request(model: string, messages: ChatMessage[], config: AIConfig): Promise<string> {
+export interface ChatTextTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatTextOptions {
+  system: string;
+  /** The conversation so far, oldest first; the last entry is the new user turn. */
+  messages: ChatTextTurn[];
+  /** Use the light model (AI_MODEL_FAST) for cheap tasks. */
+  fast?: boolean;
+}
+
+/**
+ * Free-form text mode (the AI Tutor): one gateway call, no JSON mode and no
+ * schema retry — the reply is the model's prose, or an AIError mapped like
+ * every other gateway failure.
+ */
+export async function chatText(options: ChatTextOptions): Promise<string> {
+  const config = getAIConfig();
+  const model = options.fast ? config.modelFast : config.model;
+  const messages: ChatMessage[] = [
+    { role: "system", content: options.system },
+    ...options.messages.map((turn): ChatMessage => ({ role: turn.role, content: turn.content })),
+  ];
+  const content = await request(model, messages, config, false);
+  if (!content) {
+    throw new AIError("request", "AI provider returned an empty reply");
+  }
+  return content;
+}
+
+async function request(
+  model: string,
+  messages: ChatMessage[],
+  config: AIConfig,
+  jsonMode: boolean,
+): Promise<string> {
   let response: Response;
   try {
     response = await fetch(`${config.baseUrl}/chat/completions`, {
@@ -148,7 +185,9 @@ async function request(model: string, messages: ChatMessage[], config: AIConfig)
       body: JSON.stringify({
         model,
         messages,
-        response_format: { type: "json_object" },
+        // JSON mode is a request the provider may honor; text mode (tutor)
+        // omits it so the reply stays prose.
+        ...(jsonMode ? { response_format: { type: "json_object" as const } } : {}),
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });

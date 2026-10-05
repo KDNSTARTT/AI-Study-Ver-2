@@ -149,3 +149,110 @@ describe("buildQuizMessages", () => {
     expect(system).toContain("4-6 questions");
   });
 });
+
+// ---------- buildTutorMessages ----------
+
+import {
+  TUTOR_MAX_CONTEXT_CHARS,
+  buildTutorMessages,
+  type TutorContext,
+} from "./prompts";
+
+const tutorContext: TutorContext = {
+  courseName: "Giải tích 2",
+  analyses: [
+    {
+      materialName: "Chương 1: Chuỗi số",
+      summary: "Chuỗi số dương và các tiêu chuẩn hội tụ.",
+      topics: ["Chuỗi số dương", "Tiêu chuẩn so sánh"],
+      keyConcepts: ["Tiêu chuẩn so sánh: so sánh với chuỗi p."],
+    },
+  ],
+  lessons: [
+    {
+      title: "Chuỗi số",
+      summary: "Bài học về chuỗi số dương.",
+      sections: [
+        { heading: "Khái niệm", keyPoints: ["Chuỗi hội tụ khi dãy tổng riêng có giới hạn."] },
+      ],
+    },
+  ],
+};
+
+describe("buildTutorMessages", () => {
+  it("grounds the system message in the course name, analyses and lesson outline", () => {
+    const { system, messages } = buildTutorMessages({
+      context: tutorContext,
+      history: [],
+      message: "Tiêu chuẩn so sánh là gì?",
+    });
+
+    expect(system).toContain("Giải tích 2");
+    expect(system).toContain("Chương 1: Chuỗi số");
+    expect(system).toContain("Tiêu chuẩn so sánh: so sánh với chuỗi p.");
+    expect(system).toContain("Chuỗi hội tụ khi dãy tổng riêng có giới hạn.");
+    // The new question is the last conversational turn.
+    expect(messages).toEqual([{ role: "user", content: "Tiêu chuẩn so sánh là gì?" }]);
+  });
+
+  it("keeps the client-carried history in order and appends the new question", () => {
+    const history = [
+      { role: "user" as const, content: "Câu 1" },
+      { role: "assistant" as const, content: "Trả lời 1" },
+    ];
+    const { messages } = buildTutorMessages({
+      context: tutorContext,
+      history,
+      message: "Câu 2",
+    });
+
+    expect(messages).toEqual([
+      ...history,
+      { role: "user", content: "Câu 2" },
+    ]);
+  });
+
+  it("caps the history to the last 10 turns and the per-message length", () => {
+    const long = "x".repeat(5_000);
+    const history = Array.from({ length: 25 }, (_, i) => ({
+      role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      content: `tin nhắn ${i} ${long}`,
+    }));
+    const { messages } = buildTutorMessages({
+      context: tutorContext,
+      history,
+      message: long,
+    });
+
+    expect(messages).toHaveLength(11); // 10 history turns + the new message
+    expect(messages.every((m) => m.content.length <= 1_500)).toBe(true);
+  });
+
+  it("keeps the context bounded no matter how large the course is", () => {
+    const huge = (n: number) => "y".repeat(n);
+    const bloated: TutorContext = {
+      courseName: huge(5_000),
+      analyses: Array.from({ length: 30 }, () => ({
+        materialName: huge(4_000),
+        summary: huge(20_000),
+        topics: Array.from({ length: 40 }, () => huge(2_000)),
+        keyConcepts: Array.from({ length: 40 }, () => huge(3_000)),
+      })),
+      lessons: Array.from({ length: 30 }, () => ({
+        title: huge(4_000),
+        summary: huge(10_000),
+        sections: Array.from({ length: 40 }, () => ({
+          heading: huge(2_000),
+          keyPoints: Array.from({ length: 20 }, () => huge(2_000)),
+        })),
+      })),
+    };
+    const { system } = buildTutorMessages({
+      context: bloated,
+      history: [],
+      message: "hỏi",
+    });
+
+    expect(system.length).toBeLessThanOrEqual(TUTOR_MAX_CONTEXT_CHARS);
+  });
+});
