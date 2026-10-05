@@ -88,10 +88,26 @@ function usedKeys(source: string): { ns: string; key: string }[] {
   for (const binding of all) {
     const next = all.find((other) => other.varName === binding.varName && other.index > binding.index);
     const segment = source.slice(binding.index, next ? next.index : source.length);
-    const keyRe = new RegExp("\\b" + binding.varName + "\\(\\s*[\"']([\\w.]+)[\"']", "g");
-    for (const m of segment.matchAll(keyRe)) used.push({ ns: binding.ns, key: m[1] });
+    // Collect every quoted word literal inside the binding's t() call
+    // arguments: plain t("key"), ternary chains (t(x === "a" ? "a" : "b"))
+    // and ?? fallbacks (t(result.error ?? "generic")) all feed t() literal
+    // keys. Map-fed calls (t(key.name)) are covered by DYNAMIC_KEY_MAPS.
+    const keyRe = new RegExp("\\b" + binding.varName + "\\s*\\(([^;{}]+?)\\)", "g");
+    for (const call of segment.matchAll(keyRe)) {
+      // Comparison literals (=== "ai_edited") are values, not catalog keys.
+      const args = call[1].replace(/\b\s*[!=]==? \s*["\']\w+["\']/g, "");
+      for (const literal of args.matchAll(/["\'](\w+)["\']/g)) {
+        used.push({ ns: binding.ns, key: literal[1] });
+      }
+    }
   }
-  return used;
+  const seen = new Set<string>();
+  return used.filter(({ ns, key }) => {
+    const id = `${ns}.${key}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 describe("message catalogs", () => {
@@ -171,5 +187,113 @@ describe("message catalogs", () => {
       for (const key of viKeys) if (!enKeys.includes(key)) problems.push(`${ns}.${key} [en]`);
     }
     expect(problems).toEqual([]);
+  });
+});
+
+// ---------- dynamic key maps + provider-emitted keys ----------
+
+/**
+ * Component-side maps whose VALUES are catalog keys (the literal key sweep
+ * cannot see them: `t(key.name)` matches no `t("literal")` regex). When a new
+ * map of this shape appears, add it here.
+ */
+const DYNAMIC_KEY_MAPS: { file: string; ns: string; constName: string }[] = [
+  { file: "src/components/flashcards/flashcard-review.tsx", ns: "flashcards", constName: "RATING_LABEL_KEY" },
+  { file: "src/components/materials/material-row.tsx", ns: "materials", constName: "TYPE_LABEL_KEY" },
+  { file: "src/components/materials/material-row.tsx", ns: "materials", constName: "STATUS_LABEL_KEY" },
+  { file: "src/components/plan/plan-week-grid.tsx", ns: "plan", constName: "ACTIVITY_LABEL_KEY" },
+  { file: "src/components/progress/gap-list.tsx", ns: "progress", constName: "SEVERITY_KEY" },
+  { file: "src/components/progress/gamification-block.tsx", ns: "progress", constName: "ACHIEVEMENT_KEY" },
+  { file: "src/components/review/gap-panel.tsx", ns: "review", constName: "SEVERITY_KEY" },
+  { file: "src/components/review/gap-panel.tsx", ns: "review", constName: "ERROR_KEY" },
+  { file: "src/components/review/review-suggestion-list.tsx", ns: "review", constName: "KIND_LABEL_KEY" },
+  { file: "src/components/review/review-suggestion-list.tsx", ns: "review", constName: "KIND_TITLE_KEY" },
+  { file: "src/components/review/review-suggestion-list.tsx", ns: "review", constName: "KIND_REASON_KEY" },
+  { file: "src/components/review/review-suggestion-list.tsx", ns: "review", constName: "KIND_META_KEY" },
+  { file: "src/components/progress/session-list.tsx", ns: "progress", constName: "KIND_LABEL_KEY" },
+  { file: "src/app/(app)/quiz/[id]/page.tsx", ns: "common", constName: "SOURCE_KEY" },
+  { file: "src/components/tutor/tutor-chat.tsx", ns: "tutor", constName: "ERROR_KEY" },
+  { file: "src/components/tutor/tutor-chat.tsx", ns: "tutor", constName: "SUGGESTION_KEYS" },
+  { file: "src/app/(app)/lessons/[id]/page.tsx", ns: "common", constName: "SOURCE_KEY" },
+];
+
+/** Extracts the quoted values of one `const <name> = {...}` / `= [...] as const` map. */
+function constBlockKeys(source: string, constName: string): string[] {
+  const block = source.match(new RegExp(`const ${constName}\\b[^=]*= ([\\s\\S]*?);`));
+  if (!block) throw new Error(`dynamic key map ${constName} not found`);
+  return [...block[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+}
+
+describe("dynamic key maps", () => {
+  const vi = loadCatalog("vi");
+  const en = loadCatalog("en");
+
+  it("resolve every dynamic key map value in both locales", () => {
+    const missing: string[] = [];
+    for (const { file, ns, constName } of DYNAMIC_KEY_MAPS) {
+      const source = readFileSync(join(ROOT, file), "utf8");
+      for (const key of constBlockKeys(source, constName)) {
+        if (!(key in (vi[ns] ?? {}))) missing.push(`${file}: ${ns}.${key} [vi]`);
+        if (!(key in (en[ns] ?? {}))) missing.push(`${file}: ${ns}.${key} [en]`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("give every provider-emitted focus key its dashboard templates", () => {
+    // The dashboard renders provider-sent keys through `${key}Title/Detail/Meta`
+    // and `${key}Label/Value` templates; a new key without its templates is a
+    // raw-key render no other guard sees.
+    const focusSource = readFileSync(join(ROOT, "src/lib/focus.ts"), "utf8");
+    const typesSource = readFileSync(join(ROOT, "src/lib/types.ts"), "utf8");
+    const union = typesSource.match(/FocusActionKey = ([^;]+);/);
+    const actionKeys = new Set(
+      [...(union?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1]),
+    );
+    const statKeys = new Set(
+      [...focusSource.matchAll(/key: "(\w+)"/g)]
+        .map((m) => m[1])
+        .filter((key) => !actionKeys.has(key)),
+    );
+    expect(actionKeys.size).toBeGreaterThan(0);
+    expect(statKeys.size).toBeGreaterThan(0);
+
+    const missing: string[] = [];
+    for (const [locale, catalog] of [
+      ["vi", vi.dashboard],
+      ["en", en.dashboard],
+    ] as const) {
+      for (const key of actionKeys) {
+        for (const suffix of ["Title", "Detail", "Meta"]) {
+          if (!(`${key}${suffix}` in catalog)) missing.push(`${locale}: dashboard.${key}${suffix}`);
+        }
+      }
+      for (const key of statKeys) {
+        for (const suffix of ["Label", "Value"]) {
+          if (!(`${key}${suffix}` in catalog)) missing.push(`${locale}: dashboard.${key}${suffix}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+});
+
+describe("hardcoded UI copy", () => {
+  it("keeps Vietnamese UI copy in the catalogs, not the component source", () => {
+    // Mock demo content (src/lib/mock) is the one allowed Vietnamese home;
+    // components and app screens must hold zero Vietnamese outside comments.
+    const vietChar =
+      /[àáảãạăằắẳẵặâấầẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵđ]/i;
+    const offenders: string[] = [];
+    for (const dir of ["src/components", "src/app"]) {
+      for (const file of sourceFiles(join(ROOT, dir))) {
+        const withoutLineComments = readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => !line.trim().startsWith("//"))
+          .join("\n");
+        if (vietChar.test(withoutLineComments)) offenders.push(relative(ROOT, file));
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });
