@@ -10,12 +10,8 @@ import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from 
 import { daysUntil } from "../dates";
 import { deriveGaps, GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "../gaps";
 import { scoreFocus } from "../focus";
-import {
-  XP_PER_SESSION_KIND,
-  dayIsoOf,
-  startOfLocalWeek,
-  streakFromSessionDays,
-} from "../gamification";
+import { XP_PER_SESSION_KIND, dayIsoOf, deriveAchievements, startOfLocalWeek, streakFromSessionDays } from "../gamification";
+import type { Achievement } from "../gamification";
 import { minutesFromElapsed } from "../sessions";
 import { applyRating } from "../srs";
 import { createSupabaseServerClient } from "./server";
@@ -746,6 +742,28 @@ export function createSupabaseDataProvider(): DataProvider {
       });
       if (error) throw new Error(error.message);
       await refreshProfileCache(supabase, userId);
+    },
+
+    async getAchievements(): Promise<Achievement[]> {
+      const supabase = await db();
+      const [sessionData, attemptData, ledgerData] = await Promise.all([
+        supabase.from("study_sessions").select("started_at, minutes"),
+        supabase.from("quiz_attempts").select("completed_at"),
+        supabase.from("xp_ledger").select("amount, awarded_at"),
+      ]);
+      return deriveAchievements({
+        sessions: rows<{ started_at: string; minutes: number }>(sessionData).map((r) => ({
+          startedAt: r.started_at,
+          minutes: r.minutes,
+        })),
+        quizAttempts: rows<{ completed_at: string }>(attemptData).map((r) => ({
+          completedAt: r.completed_at,
+        })),
+        ledger: rows<{ amount: number; awarded_at: string }>(ledgerData).map((r) => ({
+          amount: r.amount,
+          awardedAt: r.awarded_at,
+        })),
+      });
     },
 
     async getReviewSuggestions(): Promise<ReviewSuggestion[]> {

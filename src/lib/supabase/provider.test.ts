@@ -2022,4 +2022,23 @@ describe("createSupabaseDataProvider — gamification (XP award + profile)", () 
 
     expect(board.xp).toEqual({ total: 30, thisWeek: 20 });
   });
+
+  it("getAchievements derives unlock dates from the recorded rows", async () => {
+    setTables({
+      profiles: [profileRow],
+      study_sessions: [
+        { id: "s1", user_id: "u1", course_id: "c1", kind: "quiz", minutes: 30, started_at: localNoon(3) },
+      ],
+      quiz_attempts: [attemptRow({ id: "a1", completed_at: localNoon(3) })],
+      xp_ledger: [ledgerRow({ id: "x1", amount: 20, awarded_at: localNoon(3) })],
+    });
+    const provider = createSupabaseDataProvider();
+
+    const achievements = await provider.getAchievements();
+
+    expect(achievements.find((a) => a.id === "first-session")?.unlockedAt).toBe(localNoon(3));
+    expect(achievements.find((a) => a.id === "first-quiz")?.unlockedAt).toBe(localNoon(3));
+    expect(achievements.find((a) => a.id === "streak-3")?.unlockedAt).toBeNull();
+    expect(achievements.find((a) => a.id === "quiz-10")?.unlockedAt).toBeNull();
+  });
 });

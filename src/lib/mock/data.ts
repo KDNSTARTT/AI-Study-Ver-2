@@ -9,6 +9,7 @@ import { scoreFocus } from "../focus";
 import {
   XP_PER_SESSION_KIND,
   dayIsoOf,
+  deriveAchievements,
   startOfLocalWeek,
   streakFromSessionDays,
   xpEventKey,
@@ -1466,6 +1467,14 @@ export const mockDataProvider: DataProvider = {
       source: input.source,
       description: input.eventKey,
       awardedAt: new Date().toISOString(),
+    });
+  },
+
+  async getAchievements() {
+    return deriveAchievements({
+      sessions: studySessions.map((s) => ({ startedAt: s.startedAt, minutes: s.minutes })),
+      quizAttempts: userQuizAttempts.map((a) => ({ completedAt: a.completedAt })),
+      ledger: xpLedger.map((row) => ({ amount: row.amount, awardedAt: row.awardedAt })),
     });
   },
 

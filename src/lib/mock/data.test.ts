@@ -66,4 +66,15 @@ describe("mock gamification parity", () => {
     await mockDataProvider.awardXp({ source: "review", eventKey: `session:${review.id}` });
     expect((await mockDataProvider.getProfile()).xp).toBe(afterReview);
   });
+
+  it("derives achievements from the demo rows", async () => {
+    const achievements = await mockDataProvider.getAchievements();
+
+    // The demo world studies the last 7 days straight: the first-session and
+    // streak badges unlock, the quiz-count badge stays locked.
+    expect(achievements.find((a) => a.id === "first-session")?.unlockedAt).toBeTruthy();
+    expect(achievements.find((a) => a.id === "streak-3")?.unlockedAt).toBeTruthy();
+    expect(achievements.find((a) => a.id === "streak-7")?.unlockedAt).toBeTruthy();
+    expect(achievements.find((a) => a.id === "quiz-10")?.unlockedAt).toBeNull();
+  });
 });

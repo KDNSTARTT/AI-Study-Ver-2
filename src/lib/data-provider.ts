@@ -19,6 +19,7 @@ import type {
   Task,
 } from "./types";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
+import type { Achievement } from "./gamification";
 import { mockDataProvider } from "./mock/data";
 import { createSupabaseDataProvider } from "./supabase/provider";
 import { isSupabaseConfigured } from "./supabase/config";
@@ -155,6 +156,12 @@ export interface DataProvider {
    * re-submitting an event can never add a second row.
    */
   awardXp(input: { source: SessionKind; eventKey: string }): Promise<void>;
+  /**
+   * Derives every achievement's unlock state from the recorded rows — no
+   * achievements table; the unlock date is the row that satisfied the
+   * predicate, null means still locked.
+   */
+  getAchievements(): Promise<Achievement[]>;
 }
 
 // The mode switch: env decides which world the whole app reads from. Real mode
