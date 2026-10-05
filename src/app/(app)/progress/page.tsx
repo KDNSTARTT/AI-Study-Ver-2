@@ -32,18 +32,22 @@ export default async function ProgressPage() {
   const courseNames = Object.fromEntries(courses.map((c) => [c.id, c.name]));
 
   const stats: { label: string; value: string }[] = [
-    { label: t("statHours"), value: `${progress.totals.hoursThisWeek}h` },
-    { label: t("statSessions"), value: `${progress.totals.sessionsThisWeek}` },
-    { label: t("statAccuracy"), value: `${progress.totals.accuracyPct}%` },
-    { label: t("statCards"), value: `${progress.totals.cardsReviewed}` },
-    { label: t("statQuizzes"), value: `${progress.totals.quizzesTaken}` },
+    { label: t("statHours"), value: t("statHoursValue", { count: progress.totals.hoursThisWeek }) },
+    { label: t("statLessons"), value: String(progress.totals.lessonsCompleted) },
+    { label: t("statSessions"), value: String(progress.totals.sessionsThisWeek) },
+    {
+      label: t("statAccuracy"),
+      value: t("statAccuracyValue", { pct: progress.totals.accuracyPct }),
+    },
+    { label: t("statCards"), value: String(progress.totals.cardsReviewed) },
+    { label: t("statQuizzes"), value: String(progress.totals.quizzesTaken) },
   ];
 
   return (
     <div>
       <PageHeader title={t("title")} subtitle={t("subtitle")} />
 
-      <div className="mb-[18px] grid grid-cols-2 gap-[18px] md:grid-cols-3 xl:grid-cols-5">
+      <div className="mb-[18px] grid grid-cols-2 gap-[18px] md:grid-cols-3 xl:grid-cols-6">
         {stats.map((stat) => (
           <StatBox key={stat.label} label={stat.label} value={stat.value} />
         ))}

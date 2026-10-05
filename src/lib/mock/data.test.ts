@@ -77,4 +77,12 @@ describe("mock gamification parity", () => {
     expect(achievements.find((a) => a.id === "streak-7")?.unlockedAt).toBeTruthy();
     expect(achievements.find((a) => a.id === "quiz-10")?.unlockedAt).toBeNull();
   });
+
+  it("counts lessons completed from the demo lesson sessions", async () => {
+    const progress = await mockDataProvider.getProgress();
+
+    // The demo world has two kind "lesson" sessions; the quiz/review sessions
+    // this suite records elsewhere must not change that count.
+    expect(progress.totals.lessonsCompleted).toBe(2);
+  });
 });

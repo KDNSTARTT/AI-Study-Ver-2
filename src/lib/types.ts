@@ -307,6 +307,7 @@ export interface ReviewSuggestion {
 export interface ProgressData {
   totals: {
     hoursThisWeek: number;
+    lessonsCompleted: number;
     sessionsThisWeek: number;
     accuracyPct: number;
     cardsReviewed: number;

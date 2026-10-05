@@ -120,6 +120,15 @@ describe("message catalogs", () => {
     ] as const) {
       expect(String(catalog.recentAccuracyValue), locale).toMatch(/\{pct\}%$/);
     }
+    // The Progress stat row follows the same rule: the hour and percent units
+    // live in the value templates, never in page code.
+    for (const [locale, catalog] of [
+      ["vi", vi.progress],
+      ["en", en.progress],
+    ] as const) {
+      expect(String(catalog.statHoursValue), locale).toMatch(/\{count\}h$/);
+      expect(String(catalog.statAccuracyValue), locale).toMatch(/\{pct\}%$/);
+    }
   });
 
   it("never put an em-dash in UI copy (the project conventions rule)", () => {

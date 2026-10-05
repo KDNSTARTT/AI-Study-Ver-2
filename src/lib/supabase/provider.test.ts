@@ -712,12 +712,13 @@ describe("createSupabaseDataProvider — reads", () => {
   });
 
   it("getProgress aggregates totals, weekly hours, trend order and course mastery", async () => {
-    const sessionRow = (offset: number, minutes: number): Row => ({
+    const sessionRow = (offset: number, minutes: number, kind?: string): Row => ({
       id: `s${offset}`,
       user_id: "u1",
       course_id: "c1",
       minutes,
       started_at: localNoon(offset),
+      ...(kind ? { kind } : {}),
     });
     setTables({
       profiles: [profileRow],
@@ -725,8 +726,14 @@ describe("createSupabaseDataProvider — reads", () => {
         courseRow({ id: "c1", name: "Toán giải tích" }),
         courseRow({ id: "c2", name: "Vật lý", created_at: "2025-01-02T00:00:00.000Z" }),
       ],
-      // Mon 30 + Tue 45 = 75 min this week; last week's session is filtered out.
-      study_sessions: [sessionRow(1, 30), sessionRow(2, 45), sessionRow(-6, 60)],
+      // Mon 30 + Tue 45 = 75 min this week; last week's sessions are filtered
+      // out of the week totals but both lesson rows count all-time.
+      study_sessions: [
+        sessionRow(1, 30, "lesson"),
+        sessionRow(2, 45),
+        sessionRow(-3, 25, "lesson"),
+        sessionRow(-6, 60),
+      ],
       quiz_attempts: [
         // This week, newest first in the query result.
         attemptRow({ id: "a7", score_pct: 70, completed_at: localNoon(3) }),
@@ -755,6 +762,7 @@ describe("createSupabaseDataProvider — reads", () => {
     const progress = await provider.getProgress();
     expect(progress.totals.hoursThisWeek).toBe(1.3);
     expect(progress.totals.sessionsThisWeek).toBe(2);
+    expect(progress.totals.lessonsCompleted).toBe(2);
     expect(progress.totals.quizzesTaken).toBe(8);
     expect(progress.totals.accuracyPct).toBe(65);
     expect(progress.totals.cardsReviewed).toBe(0);
@@ -1021,6 +1029,8 @@ describe("createSupabaseDataProvider — reads", () => {
     const provider = createSupabaseDataProvider();
     const progress = await provider.getProgress();
     expect(progress.accuracyTrend[0].label).toMatch(/^\d{2}-\d{2}$/);
+    // A user with no lesson sessions reads 0, not a crash.
+    expect(progress.totals.lessonsCompleted).toBe(0);
   });
 });
 

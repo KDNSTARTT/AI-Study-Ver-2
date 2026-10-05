@@ -1535,6 +1535,7 @@ export const mockDataProvider: DataProvider = {
     return {
       totals: {
         hoursThisWeek: Number(WEEK_HOURS.reduce((s, h) => s + h, 0).toFixed(1)),
+        lessonsCompleted: studySessions.filter((s) => s.kind === "lesson").length,
         sessionsThisWeek: studySessions.length,
         accuracyPct: 47,
         cardsReviewed: 86,

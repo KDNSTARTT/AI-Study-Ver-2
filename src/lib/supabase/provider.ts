@@ -895,7 +895,7 @@ export function createSupabaseDataProvider(): DataProvider {
     async getProgress(): Promise<ProgressData> {
       const supabase = await db();
 
-      const [sessionData, attemptData, gapData, courseData] = await Promise.all([
+      const [sessionData, attemptData, gapData, courseData, lessonSessionData] = await Promise.all([
         supabase
           .from("study_sessions")
           .select("*")
@@ -904,12 +904,15 @@ export function createSupabaseDataProvider(): DataProvider {
         supabase.from("quiz_attempts").select("*").order("completed_at", { ascending: false }),
         supabase.from("knowledge_gaps").select("*").order("accuracy_pct"),
         supabase.from("courses").select("id, name, color"),
+        // All-time lesson reads, not week-windowed (the "lessons completed" stat).
+        supabase.from("study_sessions").select("id").eq("kind", "lesson"),
       ]);
 
       const sessions = rows<StudySessionRow>(sessionData).map(toStudySession);
       const attempts = rows<QuizAttemptRow>(attemptData);
       const gaps = rows<KnowledgeGapRow>(gapData).map(toKnowledgeGap);
       const courses = rows<{ id: string; name: string; color: string }>(courseData);
+      const lessonsCompleted = rows<{ id: string }>(lessonSessionData).length;
 
       const totalMinutes = sessions.reduce((sum, s) => sum + s.minutes, 0);
       const accuracyPct =
@@ -920,6 +923,7 @@ export function createSupabaseDataProvider(): DataProvider {
       return {
         totals: {
           hoursThisWeek: round1(totalMinutes / 60),
+          lessonsCompleted,
           sessionsThisWeek: sessions.length,
           accuracyPct,
           // Nothing writes review logs yet — rateFlashcard only moves SRS state.
