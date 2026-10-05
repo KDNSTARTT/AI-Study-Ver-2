@@ -74,6 +74,19 @@ describe("recordStudySessionAction", () => {
     expect(awardXp).not.toHaveBeenCalled();
   });
 
+  it("records a finished mini game round and awards its XP exactly once", async () => {
+    const result = await recordStudySessionAction("minigame", 2 * 60_000);
+
+    expect(result).toEqual({ ok: true });
+    expect(recordStudySession).toHaveBeenCalledWith({
+      kind: "minigame",
+      elapsedMs: 2 * 60_000,
+      courseId: undefined,
+    });
+    expect(awardXp).toHaveBeenCalledTimes(1);
+    expect(awardXp).toHaveBeenCalledWith({ source: "minigame", eventKey: "session:s1" });
+  });
+
   it("still succeeds when the XP award fails (the session is already recorded)", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     awardXp.mockRejectedValue(new Error("boom"));

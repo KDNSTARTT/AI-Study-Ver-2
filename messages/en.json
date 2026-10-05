@@ -28,7 +28,8 @@
     "plan": "Study plan",
     "tasks": "Tasks",
     "progress": "Progress",
-    "tutor": "AI Tutor"
+    "tutor": "AI Tutor",
+    "minigames": "Mini games"
   },
   "topbar": {
     "streakDays": "{count, plural, one {# day} other {# days}}",
@@ -457,6 +458,32 @@
     "errorInvalid": "The question is empty or too long.",
     "errorUnknown": "Could not read the course content.",
     "emptyCourses": "Create a course and analyze materials before using the tutor."
+  },
+  "minigames": {
+    "title": "Mini games",
+    "subtitle": "A few minutes of play with what you have studied.",
+    "matchTitle": "Match & Pair",
+    "matchDesc": "Connect concepts with explanations from your cards.",
+    "gapTitle": "Fill the Gap",
+    "gapDesc": "Fill in the missing word of an answer.",
+    "quickTitle": "Quick Challenge",
+    "quickDesc": "Answer a few quiz questions fast.",
+    "matchEmpty": "You need at least {count} distinct pairs of cards to play. Review to add more.",
+    "gapEmpty": "You need at least {count} cards with a long-enough answer. Review to add more.",
+    "quickEmpty": "You need at least {count} multiple-choice questions. Generate quizzes for your lessons.",
+    "matchHow": "Pick an item on the left, then its match on the right.",
+    "gapHow": "Fill in the missing word of each sentence, one by one.",
+    "quickHow": "Pick an answer for each question.",
+    "progress": "{done}/{total}",
+    "gapCheck": "Check",
+    "gapPlaceholder": "Fill in the missing word",
+    "next": "Next",
+    "resultTitle": "Round result",
+    "correctCount": "{count}/{total} correct",
+    "attempts": "{count} picks",
+    "xpEarned": "+{count} XP",
+    "playAgain": "Play again",
+    "backToHub": "Back to mini games"
   },
   "auth": {
     "signInTitle": "Sign in",

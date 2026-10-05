@@ -14,6 +14,7 @@ import {
   Files,
   Flame,
   GraduationCap,
+  GameController,
   HouseSimple,
   ListChecks,
   Chats,
@@ -44,6 +45,7 @@ const STUDY_ITEMS: NavItem[] = [
   { href: "/review/flashcards", labelKey: "flashcards", Icon: Cards },
   { href: "/review", labelKey: "review", Icon: ArrowsClockwise },
   { href: "/tutor", labelKey: "tutor", Icon: Chats },
+  { href: "/minigames", labelKey: "minigames", Icon: GameController },
 ];
 
 const TRACKING_ITEMS: NavItem[] = [

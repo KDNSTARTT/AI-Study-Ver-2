@@ -28,7 +28,8 @@
     "plan": "Kế hoạch",
     "tasks": "Nhiệm vụ",
     "progress": "Tiến độ",
-    "tutor": "Trợ lý AI"
+    "tutor": "Trợ lý AI",
+    "minigames": "Mini games"
   },
   "topbar": {
     "streakDays": "{count, plural, one {# ngày} other {# ngày}}",
@@ -457,6 +458,32 @@
     "errorInvalid": "Câu hỏi trống hoặc quá dài.",
     "errorUnknown": "Không đọc được nội dung môn học.",
     "emptyCourses": "Tạo một môn học và phân tích tài liệu trước khi dùng trợ lý."
+  },
+  "minigames": {
+    "title": "Mini games",
+    "subtitle": "Chơi vài phút với nội dung bạn đã học.",
+    "matchTitle": "Ghép cặp",
+    "matchDesc": "Nối khái niệm với giải thích từ thẻ của bạn.",
+    "gapTitle": "Điền từ",
+    "gapDesc": "Điền từ còn thiếu vào câu trả lời.",
+    "quickTitle": "Thử thách nhanh",
+    "quickDesc": "Trả lời nhanh vài câu hỏi quiz.",
+    "matchEmpty": "Cần ít nhất {count} cặp thẻ khác nhau để chơi. Hãy ôn tập để có thêm thẻ.",
+    "gapEmpty": "Cần ít nhất {count} thẻ có câu trả lời đủ dài. Hãy ôn tập để có thêm thẻ.",
+    "quickEmpty": "Cần ít nhất {count} câu hỏi trắc nghiệm. Hãy tạo quiz cho bài học của bạn.",
+    "matchHow": "Chọn một ý bên trái rồi nối với ý đúng bên phải.",
+    "gapHow": "Điền từ còn thiếu vào mỗi câu, trả lời lần lượt.",
+    "quickHow": "Chọn đáp án cho từng câu hỏi.",
+    "progress": "{done}/{total}",
+    "gapCheck": "Kiểm tra",
+    "gapPlaceholder": "Điền từ còn thiếu",
+    "next": "Tiếp",
+    "resultTitle": "Kết quả lượt chơi",
+    "correctCount": "{count}/{total} đúng",
+    "attempts": "{count} lượt chọn",
+    "xpEarned": "+{count} XP",
+    "playAgain": "Chơi lại",
+    "backToHub": "Về mini games"
   },
   "auth": {
     "signInTitle": "Đăng nhập",
