@@ -312,41 +312,25 @@ export function createSupabaseDataProvider(): DataProvider {
     async upsertAnalysis(materialId: string, analysis: AnalysisResult): Promise<void> {
       const supabase = await db();
       const userId = await currentUserId(supabase);
-      // select-then-update-or-insert: no unique constraint on material_id,
-      // so .upsert() would happily write a second row per material.
-      const existing = maybeOne(
-        await supabase
-          .from("material_analyses")
-          .select("id")
-          .eq("material_id", materialId)
-          .maybeSingle(),
-      ) as { id: string } | null;
-      const payload = {
-        summary: analysis.summary,
-        topics: analysis.topics,
-        key_concepts: analysis.keyConcepts,
-        keywords: analysis.keywords,
-        review_questions: analysis.reviewQuestions,
-        generated_at: new Date().toISOString(),
-      };
-      if (existing) {
-        maybeOne(
-          await supabase
-            .from("material_analyses")
-            .update(payload)
-            .eq("id", existing.id)
-            .select("id")
-            .maybeSingle(),
+      // One true upsert: the 0003 unique index on material_id makes
+      // "one row per material" a database guarantee, so concurrent analyze
+      // calls converge on one row instead of racing select-then-insert.
+      const { error } = await supabase
+        .from("material_analyses")
+        .upsert(
+          {
+            user_id: userId,
+            material_id: materialId,
+            summary: analysis.summary,
+            topics: analysis.topics,
+            key_concepts: analysis.keyConcepts,
+            keywords: analysis.keywords,
+            review_questions: analysis.reviewQuestions,
+            generated_at: new Date().toISOString(),
+          },
+          { onConflict: "material_id" },
         );
-        return;
-      }
-      maybeOne(
-        await supabase
-          .from("material_analyses")
-          .insert({ user_id: userId, material_id: materialId, ...payload })
-          .select("id")
-          .maybeSingle(),
-      );
+      if (error) throw new Error(error.message);
     },
 
     async updateMaterialStatus(

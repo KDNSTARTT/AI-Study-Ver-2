@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   tables: undefined as Record<string, Row[]> | undefined,
   storageUploads: undefined as Array<{ path: string; bytes: number; contentType: string }> | undefined,
   storageError: undefined as string | undefined,
+  lastUpsert: undefined as { table: string; conflict: string } | undefined,
 }));
 
 vi.mock("./server", () => ({
@@ -174,6 +175,7 @@ function makeClient(tables: Record<string, Row[]>): SupabaseClient {
       upsert: (values, opts) => {
         upsertValues = values;
         upsertConflict = (opts?.onConflict ?? "").split(",").map((col) => col.trim());
+        state.lastUpsert = { table, conflict: upsertConflict.join(",") };
         return builder;
       },
       update: (values) => {
@@ -215,6 +217,7 @@ function setTables(tables: Record<string, Row[]>) {
   state.tables = tables;
   state.storageUploads = [];
   state.storageError = undefined;
+  state.lastUpsert = undefined;
   state.client = makeClient(tables);
 }
 
@@ -1241,6 +1244,18 @@ describe("createSupabaseDataProvider — material analysis", () => {
     expect(all[0].id).toBe("ma-existing");
     expect(all[0].summary).toBe(analysisInput.summary);
     expect(all[0].key_concepts).toEqual(["Tiêu chuẩn so sánh"]);
+  });
+
+  it("upsertAnalysis writes through a single upsert keyed on material_id, not select-then-insert", async () => {
+    setTables({ profiles: [profileRow], materials: [baseMaterial({})], material_analyses: [] });
+    const provider = createSupabaseDataProvider();
+
+    await provider.upsertAnalysis("m1", analysisInput);
+
+    // The 0003 unique index backs this: one upsert call on material_id closes
+    // the concurrent-insert race that select-then-insert could not.
+    expect(state.lastUpsert).toEqual({ table: "material_analyses", conflict: "material_id" });
+    expect((state.tables as Record<string, Row[]>).material_analyses).toHaveLength(1);
   });
 
   it("updateMaterialStatus writes the status and the error message", async () => {

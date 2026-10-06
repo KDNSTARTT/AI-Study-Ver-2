@@ -70,9 +70,9 @@ export interface DataProvider {
   /** analyses for one course's materials, or all materials when courseId is omitted */
   getMaterialAnalyses(courseId?: string): Promise<MaterialAnalysis[]>;
   /**
-   * Writes the AI analysis for one material. Select-then-update-or-insert:
-   * material_analyses has no unique constraint on material_id, so upsert()
-   * is not usable.
+   * Writes the AI analysis for one material. A true upsert keyed on the
+   * material_id unique index (migration 0003): concurrent analyze calls
+   * converge on one row instead of racing select-then-insert.
    */
   upsertAnalysis(materialId: string, analysis: AnalysisResult): Promise<void>;
   /** analysis status flow: pending -> processing -> analyzed | error */
