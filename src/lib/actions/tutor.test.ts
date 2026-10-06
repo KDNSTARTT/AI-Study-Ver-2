@@ -2,17 +2,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sendTutorMessageAction } from "./tutor";
 
-const { chatText, getCourse, getMaterials, getMaterialAnalyses, isSupabaseConfigured } =
+const { chatText, getCourse, getMaterials, getMaterialAnalyses, isSupabaseConfigured, limiterCheck } =
   vi.hoisted(() => ({
     chatText: vi.fn(),
     getCourse: vi.fn(),
     getMaterials: vi.fn(),
     getMaterialAnalyses: vi.fn(),
     isSupabaseConfigured: vi.fn(),
+    limiterCheck: vi.fn(),
   }));
 
 vi.mock("@/lib/ai/chat", () => ({ chatText }));
 vi.mock("@/lib/supabase/config", () => ({ isSupabaseConfigured }));
+vi.mock("@/lib/supabase/server", () => ({
+  createSupabaseServerClient: async () => ({
+    auth: { getUser: async () => ({ data: { user: { id: "u1" } } }) },
+  }),
+}));
+vi.mock("@/lib/rate-limit", () => ({
+  createRateLimiter: () => ({ check: limiterCheck }),
+}));
 
 vi.mock("@/lib/data-provider", () => ({
   getDataProvider: () => ({ getCourse, getMaterials, getMaterialAnalyses }),
@@ -48,14 +57,23 @@ describe("sendTutorMessageAction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isSupabaseConfigured.mockReturnValue(true);
+    limiterCheck.mockReturnValue({ allowed: true, retryAfterMs: 0 });
     getCourse.mockResolvedValue(COURSE);
     getMaterials.mockResolvedValue(COURSE.materials);
     getMaterialAnalyses.mockResolvedValue(ANALYSES);
     chatText.mockResolvedValue("Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.");
   });
 
-  it("answers the question with the gateway reply, grounding the prompt in the course", async () => {
-    const result = await sendTutorMessageAction({
+  it("refuses with rateLimited before reaching the gateway when the limiter denies", async () => {
+    limiterCheck.mockReturnValue({ allowed: false, retryAfterMs: 60_000 });
+
+    const result = await sendTutorMessageAction({ courseId: "c1", message: "xin chào" });
+
+    expect(result).toEqual({ ok: false, error: "rateLimited" });
+    expect(chatText).not.toHaveBeenCalled();
+  });
+
+  it("answers the question with the gateway reply, grounding the prompt in the course", async () => {    const result = await sendTutorMessageAction({
       courseId: " c1 ",
       message: "Tiêu chuẩn so sánh là gì?",
       history: [],

@@ -458,6 +458,7 @@
     "errorAi": "The tutor failed to answer. Try again.",
     "errorInvalid": "The question is empty or too long.",
     "errorUnknown": "Could not read the course content.",
+    "errorRateLimited": "You have sent too many messages this hour. Try again in a few minutes.",
     "emptyCourses": "Create a course and analyze materials before using the tutor."
   },
   "minigames": {

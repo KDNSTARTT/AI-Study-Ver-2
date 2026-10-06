@@ -8,6 +8,7 @@ import { sendTutorMessageAction, type TutorActionError, type TutorTurn } from "@
 
 const ERROR_KEY: Record<TutorActionError, string> = {
   invalid: "errorInvalid",
+  rateLimited: "errorRateLimited",
   aiFailed: "errorAi",
   unknown: "errorUnknown",
 };

@@ -5,10 +5,12 @@ import { z } from "zod";
 import { chatText } from "@/lib/ai/chat";
 import { buildTutorMessages, type TutorContext } from "@/lib/ai/prompts";
 import { getDataProvider } from "@/lib/data-provider";
+import { createRateLimiter } from "@/lib/rate-limit";
 import { mockCannedTutorReply } from "@/lib/mock/data";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
-export type TutorActionError = "invalid" | "aiFailed" | "unknown";
+export type TutorActionError = "invalid" | "rateLimited" | "aiFailed" | "unknown";
 
 export type TutorActionResult = { ok: true; reply: string } | { ok: false; error: TutorActionError };
 
@@ -16,6 +18,11 @@ export interface TutorTurn {
   role: "user" | "assistant";
   content: string;
 }
+
+// Single process, single map: a per-user 20-turns-per-hour window
+// in front of the paid gateway call. Revisit with a shared store only for a
+// multi-instance deployment.
+const tutorTurnLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 20 });
 
 const tutorInputSchema = z.object({
   courseId: z.string().trim().min(1),
@@ -50,6 +57,16 @@ export async function sendTutorMessageAction(input: {
     // Mock mode: canned reply after a short delay so the chat stays walkable.
     await new Promise((resolve) => setTimeout(resolve, 600));
     return { ok: true, reply: mockCannedTutorReply() };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase.auth.getUser();
+  const userId = data.user?.id;
+  if (!userId) return { ok: false, error: "unknown" };
+  // Rate limit before any DB read or gateway call: a runaway loop must not
+  // even cost the context queries.
+  if (!tutorTurnLimiter.check(userId).allowed) {
+    return { ok: false, error: "rateLimited" };
   }
 
   const provider = getDataProvider();

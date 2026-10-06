@@ -458,6 +458,7 @@
     "errorAi": "Trợ lý gặp lỗi khi trả lời. Thử lại nhé.",
     "errorInvalid": "Câu hỏi trống hoặc quá dài.",
     "errorUnknown": "Không đọc được nội dung môn học.",
+    "errorRateLimited": "Bạn đã gửi quá nhiều tin nhắn trong giờ qua. Thử lại sau ít phút nhé.",
     "emptyCourses": "Tạo một môn học và phân tích tài liệu trước khi dùng trợ lý."
   },
   "minigames": {
