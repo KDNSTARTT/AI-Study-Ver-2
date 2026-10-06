@@ -46,4 +46,20 @@ describe("createRateLimiter", () => {
     // the first turn aged out of the window; only the second one counts
     expect(limiter.check("u1").allowed).toBe(true);
   });
+
+  it("deletes keys whose turns have fully aged out of the window", () => {
+    let time = 1_000;
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 1 }, () => time);
+
+    limiter.check("u1");
+    expect(limiter.size()).toBe(1);
+
+    time += 61_000;
+    limiter.check("u2");
+
+    // the sweep dropped u1 (fully aged) and kept only u2
+    expect(limiter.size()).toBe(1);
+    // and u1's budget is untouched by the cleanup
+    expect(limiter.check("u1").allowed).toBe(true);
+  });
 });

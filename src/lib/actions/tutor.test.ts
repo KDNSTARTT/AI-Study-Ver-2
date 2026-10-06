@@ -70,10 +70,13 @@ describe("sendTutorMessageAction", () => {
     const result = await sendTutorMessageAction({ courseId: "c1", message: "xin chào" });
 
     expect(result).toEqual({ ok: false, error: "rateLimited" });
+    // gated before the context reads too, not just the gateway call
+    expect(getCourse).not.toHaveBeenCalled();
     expect(chatText).not.toHaveBeenCalled();
   });
 
-  it("answers the question with the gateway reply, grounding the prompt in the course", async () => {    const result = await sendTutorMessageAction({
+  it("answers the question with the gateway reply, grounding the prompt in the course", async () => {
+    const result = await sendTutorMessageAction({
       courseId: " c1 ",
       message: "Tiêu chuẩn so sánh là gì?",
       history: [],

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_EXTRACT_CHARS, MAX_MATERIAL_TEXT } from "@/lib/constants";
+import { MAX_MATERIAL_TEXT } from "@/lib/constants";
 
 import { createMaterialAction } from "./materials";
 
