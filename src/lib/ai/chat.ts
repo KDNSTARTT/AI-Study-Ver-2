@@ -200,12 +200,9 @@ async function request(
   }
 
   if (!response.ok) {
-    const bodyText = await response.text().catch(() => "");
-    throw new AIError(
-      "request",
-      `AI provider returned ${response.status}: ${bodyText.slice(0, 200)}`,
-      response.status,
-    );
+    // The provider body can echo prompt fragments into server logs; the status
+    // code is all the caller needs to classify the failure.
+    throw new AIError("request", `AI provider returned ${response.status}`, response.status);
   }
 
   const payload: unknown = await response.json().catch((error: unknown) => {

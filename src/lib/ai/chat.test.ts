@@ -241,6 +241,23 @@ describe("chatJSON", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the provider body out of the error message", async () => {
+    const fragment = "leaked-prompt-echo-DO-NOT-LOG";
+    stubFetch(async () => ({
+      ok: false,
+      status: 500,
+      text: async () => JSON.stringify({ error: { message: fragment } }),
+    }));
+
+    const error = await chatJSON({ system: "s", user: "u", schema: replySchema }).catch(
+      (err: unknown) => err,
+    );
+
+    expect((error as AIError).kind).toBe("request");
+    expect((error as AIError).status).toBe(500);
+    expect((error as Error).message).not.toContain(fragment);
+  });
+
   it("wraps a non-JSON provider body as a request error", async () => {
     stubFetch(async () => ({
       ok: true,

@@ -24,6 +24,22 @@ describe("createMaterialAction", () => {
     vi.clearAllMocks();
   });
 
+  it("logs and returns unknown when the provider write fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // once-only: the file's beforeEach clears calls but not implementations,
+    // so a sticky rejection would leak into the tests below.
+    createMaterial.mockRejectedValueOnce(new Error("db down"));
+    const formData = new FormData();
+    formData.set("courseId", "c1");
+    formData.set("text", "nội dung bài học");
+
+    const result = await createMaterialAction(formData);
+
+    expect(result).toEqual({ ok: false, error: "unknown" });
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("db down"));
+    errorSpy.mockRestore();
+  });
+
   it("paste flow passes the word count computed from the text", async () => {
     const formData = new FormData();
     formData.set("courseId", "c1");

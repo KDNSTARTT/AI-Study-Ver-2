@@ -77,4 +77,15 @@ describe("updateLessonSectionsAction", () => {
     expect(result).toEqual({ ok: false, error: "unknown" });
     expect(updateLesson).not.toHaveBeenCalled();
   });
+
+  it("logs the swallowed provider error before returning unknown", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    getLesson.mockRejectedValue(new Error("db down"));
+
+    const result = await updateLessonSectionsAction("nope", EDITED_SECTIONS);
+
+    expect(result).toEqual({ ok: false, error: "unknown" });
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("db down"));
+    errorSpy.mockRestore();
+  });
 });

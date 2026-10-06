@@ -78,7 +78,9 @@ export async function createMaterialAction(formData: FormData) {
         wordCount: extraction.wordCount,
       });
     }
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[createMaterialAction] material write failed: ${message}`);
     return { ok: false as const, error: "unknown" as const };
   }
 

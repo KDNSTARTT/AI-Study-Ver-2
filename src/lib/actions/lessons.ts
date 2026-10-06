@@ -44,7 +44,9 @@ export async function updateLessonSectionsAction(
       },
       "ai_edited",
     );
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[updateLessonSectionsAction] lesson read/write failed: ${message}`);
     return { ok: false, error: "unknown" };
   }
 
