@@ -176,3 +176,46 @@ describe("quizSchema", () => {
     }
   });
 });
+
+describe("size caps", () => {
+  it("rejects an oversized analysis summary", () => {
+    const result = analysisSchema.safeParse({
+      ...validAnalysis,
+      summary: "x".repeat(8_001),
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("accepts an analysis summary at the cap", () => {
+    const result = analysisSchema.safeParse({
+      ...validAnalysis,
+      summary: "x".repeat(8_000),
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an oversized flashcard deck", () => {
+    const result = flashcardsSchema.safeParse({
+      cards: Array.from({ length: 41 }, (_, i) => ({ front: `f${i}`, back: "b" })),
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an oversized quiz", () => {
+    const result = quizSchema.safeParse({
+      ...validQuiz,
+      questions: Array.from({ length: 21 }, () => ({ ...validQuiz.questions[0] })),
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects oversized lesson sections", () => {
+    const result = lessonSchema.safeParse({
+      ...validLesson,
+      sections: [
+        { heading: "h", paragraphs: Array.from({ length: 21 }, () => "p"), keyPoints: ["k"] },
+      ],
+    });
+    expect(result.success).toBe(false);
+  });
+});

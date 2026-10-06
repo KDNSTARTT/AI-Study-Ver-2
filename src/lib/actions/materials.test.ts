@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MAX_MATERIAL_TEXT } from "@/lib/constants";
+
 import { createMaterialAction } from "./materials";
 
 const { createMaterial, extractMaterialText } = vi.hoisted(() => ({
@@ -38,6 +40,18 @@ describe("createMaterialAction", () => {
     expect(result).toEqual({ ok: false, error: "unknown" });
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("db down"));
     errorSpy.mockRestore();
+  });
+
+  it("slices oversized paste text to the material text cap", async () => {
+    const formData = new FormData();
+    formData.set("courseId", "c1");
+    formData.set("text", "x".repeat(MAX_MATERIAL_TEXT + 1));
+
+    await createMaterialAction(formData);
+
+    expect(createMaterial).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "x".repeat(MAX_MATERIAL_TEXT) }),
+    );
   });
 
   it("paste flow passes the word count computed from the text", async () => {

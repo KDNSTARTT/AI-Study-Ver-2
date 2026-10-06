@@ -1,6 +1,6 @@
 -- AI Study — 0003_security_hardening.sql
 -- Apply like 0001/0002: Supabase Dashboard → SQL editor → paste → Run.
--- Currently covers audit finding F8; F3 length CHECKs are appended by .
+-- Covers material_analyses uniqueness and length CHECKs.
 
 -- ============================================================ material_analyses
 
@@ -16,3 +16,20 @@ where a.material_id = b.material_id
 
 create unique index material_analyses_material_id_uniq
   on public.material_analyses (material_id);
+
+-- ============================================================ length caps
+
+-- Defense in depth for direct REST inserts, which bypass the action-level
+-- slices: generous ceilings that stop multi-megabyte payloads. NOT VALID skips
+-- validating pre-cap rows (every new write is checked); run
+-- `alter table ... validate constraint ...` later after reviewing legacy data.
+-- The tighter product caps live in the actions: paste text 200k, name 120,
+-- goal 2k. The jsonb columns (sections, questions, topics) are bounded by the
+-- zod caps in src/lib/ai/schemas.ts at every write path.
+alter table public.courses
+  add constraint courses_name_max_len check (char_length(name) <= 2000) not valid,
+  add constraint courses_goal_max_len check (char_length(goal) <= 10000) not valid;
+
+alter table public.materials
+  add constraint materials_raw_text_max_len
+    check (raw_text is null or char_length(raw_text) <= 1000000) not valid;

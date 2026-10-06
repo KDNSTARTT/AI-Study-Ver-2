@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 
 import { getDataProvider } from "@/lib/data-provider";
+import { MAX_MATERIAL_TEXT } from "@/lib/constants";
 import { MAX_MATERIAL_BYTES, countWords, extractMaterialText } from "@/lib/extract";
 
 const SUPPORTED_TYPES = new Set(["pdf", "docx", "txt"]);
@@ -16,7 +17,7 @@ export type MaterialActionError =
 
 export async function createMaterialAction(formData: FormData) {
   const courseId = String(formData.get("courseId") ?? "").trim();
-  const text = String(formData.get("text") ?? "");
+  const text = String(formData.get("text") ?? "").slice(0, MAX_MATERIAL_TEXT);
   const file = formData.get("file");
   let name = String(formData.get("name") ?? "").trim().slice(0, 120);
 
