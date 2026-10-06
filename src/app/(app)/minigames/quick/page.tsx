@@ -9,18 +9,19 @@ export default async function QuickGamePage() {
   const provider = getDataProvider();
 
   // Pool the option-based questions of every course's lesson quizzes; a course
-  // that fails to load just contributes nothing.
+  // that fails to load just contributes nothing. getQuizForLesson looks the
+  // quiz up by the LESSON's id, not the quiz id.
   const courses = await provider.getCourses();
   const details = await Promise.all(
     courses.map((course) => provider.getCourse(course.id).catch(() => null)),
   );
-  const quizIds = details
+  const lessonIds = details
     .flatMap((detail) =>
-      (detail?.lessons ?? []).map((lesson) => lesson.quizId).filter((id): id is string => Boolean(id)),
+      (detail?.lessons ?? []).map((lesson) => lesson.id).filter((id): id is string => Boolean(id)),
     )
     .slice(0, 8);
   const quizzes = await Promise.all(
-    quizIds.map((id) => provider.getQuizForLesson(id).catch(() => null)),
+    lessonIds.map((id) => provider.getQuizForLesson(id).catch(() => null)),
   );
   const questions = quizzes.flatMap((quiz) => quiz?.questions ?? []);
 

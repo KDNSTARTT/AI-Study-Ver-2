@@ -138,11 +138,11 @@ export default function MaterialRow({
 
   return (
     <div className="border-border flex flex-col border-b border-dashed py-3 last:border-b-0">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <span className="bg-surface-2 text-ink-2 flex size-10 shrink-0 items-center justify-center rounded-[var(--r-btn)]">
           <Icon size={20} aria-hidden />
         </span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[160px] flex-1">
           <div className="text-ink truncate text-[14px] font-extrabold">{material.name}</div>
           <div className="text-muted mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] font-semibold">
             {metaParts.map((part, i) => (
@@ -163,7 +163,9 @@ export default function MaterialRow({
             </div>
           )}
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-1.5">
+        {/* min-w-max: never squeeze below the buttons' own width — in a narrow
+            course-detail column the whole group wraps under the title instead. */}
+        <div className="ml-auto flex min-w-max flex-col items-end gap-1.5">
           <div className="flex items-center gap-2">
             {canGenerateLesson && material.status === "analyzed" && (
               <button
