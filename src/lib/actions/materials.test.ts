@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_MATERIAL_TEXT } from "@/lib/constants";
+import { MAX_EXTRACT_CHARS, MAX_MATERIAL_TEXT } from "@/lib/constants";
 
 import { createMaterialAction } from "./materials";
 
@@ -51,6 +51,30 @@ describe("createMaterialAction", () => {
 
     expect(createMaterial).toHaveBeenCalledWith(
       expect.objectContaining({ text: "x".repeat(MAX_MATERIAL_TEXT) }),
+    );
+  });
+
+  it("slices oversized extracted file text to the raw_text CHECK ceiling", async () => {
+    // The 0003 CHECK rejects raw_text above 1M chars; a big-but-valid file
+    // must store truncated instead of failing the insert with "unknown".
+    // Sizes are hardcoded so the test pins the DB contract (a missing
+    // constant must not turn both sides into empty strings).
+    extractMaterialText.mockResolvedValue({
+      text: "x".repeat(1_000_010),
+      pages: 3,
+      wordCount: 10,
+    });
+    const formData = new FormData();
+    formData.set("courseId", "c1");
+    formData.set(
+      "file",
+      new File([new Uint8Array([1])], "sach.txt", { type: "text/plain" }),
+    );
+
+    await createMaterialAction(formData);
+
+    expect(createMaterial).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "x".repeat(1_000_000) }),
     );
   });
 

@@ -6,6 +6,10 @@ export const MAX_MATERIAL_BYTES = 20 * 1024 * 1024;
 /** Paste/text input cap for one material: roughly 50k words. */
 export const MAX_MATERIAL_TEXT = 200_000;
 
+/** Extracted-text ceiling for one material — matches the 0003 raw_text CHECK,
+ * so a large-but-valid file stores truncated instead of failing the insert. */
+export const MAX_EXTRACT_CHARS = 1_000_000;
+
 /** Course field caps applied at the write action. */
 export const COURSE_NAME_MAX = 120;
 export const COURSE_GOAL_MAX = 2_000;

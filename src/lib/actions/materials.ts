@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 
 import { getDataProvider } from "@/lib/data-provider";
-import { MAX_MATERIAL_TEXT } from "@/lib/constants";
+import { MAX_EXTRACT_CHARS, MAX_MATERIAL_TEXT } from "@/lib/constants";
 import { MAX_MATERIAL_BYTES, countWords, extractMaterialText } from "@/lib/extract";
 
 const SUPPORTED_TYPES = new Set(["pdf", "docx", "txt"]);
@@ -74,7 +74,7 @@ export async function createMaterialAction(formData: FormData) {
         sizeBytes,
         contentType,
         fileBytes: bytes,
-        text: extraction.text,
+        text: extraction.text.slice(0, MAX_EXTRACT_CHARS),
         pages: extraction.pages,
         wordCount: extraction.wordCount,
       });
