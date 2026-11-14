@@ -7,12 +7,12 @@ import LessonBody from "@/components/lessons/lesson-body";
 import LessonFlashcards from "@/components/lessons/lesson-flashcards";
 import LessonQuiz from "@/components/lessons/lesson-quiz";
 import LessonReadTracker from "@/components/lessons/lesson-read-tracker";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 import type { ContentSource, Lesson } from "@/lib/types";
 
 async function loadLesson(id: string): Promise<Lesson | null> {
   try {
-    return await getDataProvider().getLesson(id);
+    return await getSessionProvider().getLesson(id);
   } catch {
     return null;
   }
@@ -37,9 +37,9 @@ export default async function LessonPage({
   if (!lesson) notFound();
 
   const [materials, cards, quiz, t, tCommon] = await Promise.all([
-    getDataProvider().getMaterials(lesson.courseId),
-    getDataProvider().getLessonFlashcards(lesson.id),
-    getDataProvider().getQuizForLesson(lesson.id),
+    getSessionProvider().getMaterials(lesson.courseId),
+    getSessionProvider().getLessonFlashcards(lesson.id),
+    getSessionProvider().getQuizForLesson(lesson.id),
     getTranslations("lessons"),
     getTranslations("common"),
   ]);

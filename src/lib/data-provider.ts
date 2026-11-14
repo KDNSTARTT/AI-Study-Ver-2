@@ -1,3 +1,5 @@
+import { cookies } from "next/headers";
+
 import type {
   Course,
   CourseDetail,
@@ -5,6 +7,10 @@ import type {
   Flashcard,
   KnowledgeGap,
   Lesson,
+  LibraryDocumentCard,
+  LibraryDocumentDetail,
+  LibraryDocumentFilter,
+  LibraryDownloadResult,
   Material,
   MaterialAnalysis,
   Profile,
@@ -12,17 +18,25 @@ import type {
   Quiz,
   QuizAttempt,
   ReviewSuggestion,
+  School,
   SessionKind,
+  Subject,
   SrsRating,
   StudyPlanEntry,
   StudySession,
   Task,
+  TutorConversation,
+  TutorConversationList,
+  TutorConversationTurn,
+  XpSource,
 } from "./types";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
 import type { Achievement } from "./gamification";
 import { mockDataProvider } from "./mock/data";
-import { createSupabaseDataProvider } from "./supabase/provider";
-import { isSupabaseConfigured } from "./supabase/config";
+import { d1Env, isD1EnvPresent } from "./cloudflare/config";
+import { D1Client } from "./cloudflare/d1-client";
+import { createD1DataProvider, type D1SessionUser } from "./cloudflare/provider";
+import { hashToken, SESSION_COOKIE_NAME, SESSION_TTL_MS } from "./auth/session";
 
 export interface CourseInput {
   name: string;
@@ -49,15 +63,37 @@ export interface MaterialInput {
   extractionError?: string;
 }
 
+/** The deterministic gate and the AI review ran upstream (the action); the
+ * provider receives the accepted payload and owns the row, the R2 upload and
+ * the XP award. */
+export interface LibraryDocumentUploadInput {
+  schoolId: string;
+  subjectId: string;
+  /** optional short course code like "MI2021" — the only free-text catalog field */
+  courseCode?: string;
+  /** the AI's suggested title (or the sanitized filename fallback) */
+  title: string;
+  type: "pdf" | "docx" | "txt";
+  fileBytes: Uint8Array;
+  contentType?: string;
+  /** sha256 hex of the file bytes; the duplicate gate reads the index */
+  fileHash: string;
+  /** the one extraction performed at upload (AI review + TXT preview consumed it upstream) */
+  rawText: string;
+  /** DOCX only: the upload-time HTML conversion, already capped upstream */
+  previewHtml?: string;
+  wordCount: number;
+}
+
 // The single data seam of the app: every screen reads through this interface.
-// The mock implementation can be swapped for Supabase without touching components.
+// The backend (mock or D1) swaps behind it without touching components.
 export interface DataProvider {
   /** display name, XP, streak for the shell (topbar user chip) */
   getProfile(): Promise<Profile>;
   getDashboard(): Promise<DashboardData>;
-  /** mock mutation: creates a course in memory (lost on server restart) */
+  /** mock-phase mutation: creates a course in memory (lost on server restart) */
   createCourse(input: CourseInput): Promise<Course>;
-  /** mock mutation: registers a material without any real upload (file bytes never leave the client) */
+  /** mock-phase mutation: registers a material without any real upload (file bytes never leave the client) */
   createMaterial(input: MaterialInput): Promise<Material>;
   getCourses(): Promise<Course[]>;
   getCourse(id: string): Promise<CourseDetail>;
@@ -101,7 +137,7 @@ export interface DataProvider {
   deleteFlashcard(cardId: string): Promise<void>;
   /** deck regeneration helper: removes only the unedited "ai" cards of the lesson (user edits are kept) */
   deleteAiFlashcardsByLesson(lessonId: string): Promise<void>;
-  /** mock mutation: advances the in-memory SRS state of one card (lost on server restart) */
+  /** mock-phase mutation: advances the in-memory SRS state of one card (lost on server restart) */
   rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;
   getQuiz(id: string): Promise<Quiz>;
   /** the single quiz of one lesson; null when the lesson has no quiz yet */
@@ -135,10 +171,10 @@ export interface DataProvider {
   setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;
   getTasks(): Promise<Task[]>;
-  /** mock mutation: flips a task status in memory (lost on server restart) */
+  /** mock-phase mutation: flips a task status in memory (lost on server restart) */
   setTaskStatus(taskId: string, status: Task["status"]): Promise<void>;
   getStudyPlan(): Promise<StudyPlanEntry[]>;
-  /** mock mutation: flips a plan entry status in memory (lost on server restart) */
+  /** mock-phase mutation: flips a plan entry status in memory (lost on server restart) */
   setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void>;
   getProgress(): Promise<ProgressData>;
   /**
@@ -153,20 +189,181 @@ export interface DataProvider {
    * from the rule table) and refreshes the profiles cache columns. The
    * double-award guard is app-level (xp_ledger has no unique constraint): an
    * award whose source + eventKey already has a ledger row is a no-op, so
-   * re-submitting an event can never add a second row.
+   * re-submitting an event can never add a second row. Sources: the study
+   * session kinds plus the phase 9c `library_upload` award.
    */
-  awardXp(input: { source: SessionKind; eventKey: string }): Promise<void>;
+  awardXp(input: { source: XpSource; eventKey: string }): Promise<void>;
   /**
    * Derives every achievement's unlock state from the recorded rows — no
    * achievements table; the unlock date is the row that satisfied the
    * predicate, null means still locked.
    */
   getAchievements(): Promise<Achievement[]>;
+  /**
+   * Tutor conversation history (Phase 7). The tutor was "client owns the
+   * conversation" through Phase 5; the user approved persisting it
+   * (2026-10-11). Active conversations are capped at TUTOR_CONVERSATION_CAP:
+   * creating the next one prunes the oldest active row, archived rows are
+   * exempt — archiving is how a valuable conversation survives.
+   */
+  getTutorConversations(): Promise<TutorConversationList>;
+  createTutorConversation(input: {
+    courseId: string | null;
+    title: string;
+    messages: TutorConversationTurn[];
+  }): Promise<TutorConversation>;
+  /**
+   * Appends turns to one conversation, clears the archived flag (sending a
+   * message in an archived conversation reactivates it) and bumps updated_at.
+   * Throws when the conversation does not exist for the user.
+   */
+  appendTutorTurn(conversationId: string, turns: TutorConversationTurn[]): Promise<TutorConversation>;
+  renameTutorConversation(conversationId: string, title: string): Promise<void>;
+  setTutorConversationArchived(conversationId: string, archived: boolean): Promise<void>;
+  deleteTutorConversation(conversationId: string): Promise<void>;
+  /**
+   * Shared library (Phase 9c). Reads are shared content: every signed-in user
+   * sees every published document and the curated catalogs; only the
+   * wallet/report writes scope by user. `removed` rows never surface — every
+   * library read filters status = 'published'.
+   */
+  getLibraryCatalog(): Promise<{ schools: School[]; subjects: Subject[] }>;
+  getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]>;
+  /** Throws when the id does not exist or the document is not published. */
+  getLibraryDocument(id: string): Promise<LibraryDocumentDetail>;
+  /**
+   * Credits-gated download. Lazily grants the wallet first (level-up bundles
+   * for every level ≤ current + the current week's drip, skipped in full —
+   * never truncated — while the balance is within DOWNLOAD_CREDITS_CAP of the
+   * cap), then spends 1 credit: one append-only library_downloads row, the
+   * document's downloads_count bump and a short-lived presigned GET URL. A
+   * balance below 1 returns the rejection (data-only wallet info) instead of
+   * throwing; only a missing/unpublished document throws.
+   */
+  downloadLibraryDocument(id: string): Promise<LibraryDownloadResult>;
+  /** Append-only report intake: one row per user per document; repeat reports are a no-op. */
+  reportLibraryDocument(id: string): Promise<void>;
+  /**
+   * Shared-content duplicate lookup for the upload gate: the document whose
+   * file bytes hash to `fileHash`, or null. Content-level, so no user scope —
+   * a re-upload of ANY existing document (even another user's) is a duplicate.
+   */
+  findLibraryDocumentByHash(fileHash: string): Promise<{ id: string } | null>;
+  /**
+   * Stores an accepted library upload: probes the catalog parents, inserts the
+   * row, uploads the file to `library/<id>.<type>` (a failed upload rolls the
+   * row back — no orphans, the createMaterial semantics) and awards the
+   * library_upload XP (+10) while today's uploads are under the 3/day cap.
+   * Returns the document id and whether the XP landed.
+   */
+  createLibraryDocument(input: LibraryDocumentUploadInput): Promise<{ id: string; xpAwarded: boolean }>;
 }
 
-// The mode switch: env decides which world the whole app reads from. Real mode
-// requires the Supabase env vars (see src/lib/supabase/config.ts).
+/** The handle_new_user display-name chain (0001_init.sql): full_name -> name
+ * -> email prefix -> 'student'. The Postgres trigger does not exist on the D1
+ * side, so the factory carries it — the provider bootstrap writes this value
+ * verbatim. A JSON null or non-string metadata value behaves like the SQL
+ * `->>` NULL: coalesce skips it. */
+export function displayNameFromAuthUser(
+  metadata: Record<string, unknown> | null | undefined,
+  email: string | null | undefined,
+): string {
+  const fullName = metadata?.["full_name"];
+  const name = metadata?.["name"];
+  return (
+    (typeof fullName === "string" ? fullName : undefined) ??
+    (typeof name === "string" ? name : undefined) ??
+    (email ? email.split("@")[0] : undefined) ??
+    "student"
+  );
+}
+
+// D1-mode session resolution (phase 8): the self-built auth keeps its session
+// in auth_sessions, so the user comes from the session cookie — never from
+// caller input. Throwing the dedicated NotSignedInError (instead of a plain
+// Error) lets getSessionProfile redirect unauthenticated page loads to
+// /sign-in while real data errors still reach the error boundary.
+
+export class NotSignedInError extends Error {
+  constructor() {
+    super("Not signed in");
+    this.name = "NotSignedInError";
+  }
+}
+
+// Exported for the resolver tests (same precedent as selectProviderKind):
+// this join is the central security query of the phase, so the expiry
+// boundary and the half-life renewal are pinned against the real SQL engine.
+// The clock defaults to the wall clock; tests inject a fixed one.
+export function createD1SessionUserResolver(
+  client: D1Client,
+  now: () => Date = () => new Date(),
+): () => Promise<D1SessionUser> {
+  return async function resolveUser(): Promise<D1SessionUser> {
+    const token = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
+    if (!token) throw new NotSignedInError();
+
+    const tokenHash = hashToken(token);
+    const currentTime = now();
+    const rows = await client.query<{
+      id: string;
+      full_name: string;
+      expires_at: string;
+    }>(
+      "select u.id, u.full_name, s.expires_at from auth_sessions s join users u on u.id = s.user_id where s.token_hash = ? and s.expires_at > ?",
+      [tokenHash, currentTime.toISOString()],
+    );
+    const row = rows[0];
+    if (!row) throw new NotSignedInError();
+
+    // Half-life sliding renewal: renewing on every request would double the
+    // REST round trips of every page, so the DB row is extended only once it
+    // has less than half its TTL left — the extra statement then runs at most
+    // once per ~15 days per user. (Audit note: this renews the DATABASE row
+    // only; the cookie keeps its sign-in-time 30-day maxAge, so a browser
+    // still re-authenticates at least monthly.)
+    const remainingMs = new Date(row.expires_at).getTime() - currentTime.getTime();
+    if (remainingMs < SESSION_TTL_MS / 2) {
+      await client.query("update auth_sessions set expires_at = ? where token_hash = ?", [
+        new Date(currentTime.getTime() + SESSION_TTL_MS).toISOString(),
+        tokenHash,
+      ]);
+    }
+
+    return { userId: row.id, displayName: row.full_name || "student" };
+  };
+}
+
+export type ProviderKind = "d1" | "mock";
+
+/**
+ * Selection precedence, exported for the factory matrix tests. D1 mode is
+ * probed from the RAW process.env first: d1Env() throws in production
+ * whenever the D1 vars are missing (the correct loud failure for a deploy
+ * that intended D1), so probing D1 presence with d1Env() would crash a
+ * mock-mode production deploy before any provider is selected.
+ */
+export function selectProviderKind(): ProviderKind {
+  if (isD1EnvPresent()) return "d1";
+  return "mock";
+}
+
+// The mode switch: env decides which world the whole app reads from. After the
+// raw-env probe selects D1, d1Env() validates it (in production it throws
+// when the D1 vars are missing — the loud failure a D1 deploy wants). The D1
+// mode is fully self-contained: the self-built auth keeps users + sessions in
+// D1 and material files go to R2 (phase 8). Without the D1 vars the app runs
+// the mock provider.
 export function getDataProvider(): DataProvider {
-  if (isSupabaseConfigured()) return createSupabaseDataProvider();
+  if (selectProviderKind() === "d1") {
+    const env = d1Env();
+    if (env) {
+      const client = new D1Client(env);
+      return createD1DataProvider({
+        client,
+        resolveUser: createD1SessionUserResolver(client),
+      });
+    }
+  }
   return mockDataProvider;
 }

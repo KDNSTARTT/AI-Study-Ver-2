@@ -1,7 +1,7 @@
 // The single place the app talks to an AI provider. One OpenAI-compatible
 // POST {base}/chat/completions, JSON-mode output, 60s timeout, and at most one
 // repair retry when the reply fails its zod schema. Nothing outside src/lib/ai
-// may call the provider (see the AI Gateway section).
+// may call the provider (see docs/architecture.md, AI Gateway).
 
 import type { z } from "zod";
 

@@ -5,7 +5,7 @@ import Link from "next/link";
 import FlashcardReview from "@/components/flashcards/flashcard-review";
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 
 // ?course=<id>&topic=<name> — the "practice this topic" deep link from the
 // gap panel. A gap topic comes from quiz questions while a flashcard topic
@@ -20,8 +20,8 @@ export default async function FlashcardsPage({
   const courseFilter = course?.trim() || undefined;
   const topicFilter = topic?.trim();
   const [cards, courses, t] = await Promise.all([
-    getDataProvider().getDueFlashcards(courseFilter),
-    getDataProvider().getCourses(),
+    getSessionProvider().getDueFlashcards(courseFilter),
+    getSessionProvider().getCourses(),
     getTranslations("flashcards"),
   ]);
   const courseNames = Object.fromEntries(courses.map((c) => [c.id, c.name]));
@@ -46,7 +46,7 @@ export default async function FlashcardsPage({
                 icon={<Cards size={26} aria-hidden />}
                 className="w-full"
               />
-              {/* the generate-from-gap buttons live on the gap rows of the Review screen */}
+              {/* Task 6: the generate-from-gap buttons live on the gap rows of the Review screen */}
               <Link href="/review" className="btn btn-secondary">
                 {t("filterEmptyCta")}
               </Link>

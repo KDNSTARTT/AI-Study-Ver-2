@@ -1,22 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
-import {
-  EnvelopeSimple,
-  Eye,
-  EyeSlash,
-  GraduationCap,
-  GoogleLogo,
-} from "@phosphor-icons/react/dist/ssr";
+import { Eye, EyeSlash, GoogleLogo, GraduationCap } from "@phosphor-icons/react/dist/ssr";
 
-import {
-  signInAction,
-  signInWithGoogleAction,
-  signUpAction,
-  type AuthError,
-} from "@/lib/actions/auth";
+import { signInAction, signUpAction, type AuthError } from "@/lib/actions/auth";
 
 type Mode = "signin" | "signup";
 type FieldErrors = { name?: string; email?: string; password?: string };
@@ -24,10 +14,13 @@ type FieldErrors = { name?: string; email?: string; password?: string };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LABEL_CLASS = "text-muted text-[11px] font-extrabold tracking-[0.5px] uppercase";
 const ERROR_CLASS = "text-red text-[12.5px] font-bold";
+// Error params the OAuth callback may attach to /sign-in?error=...
+const OAUTH_ERROR_KEYS = ["google_failed"] as const;
 
-export default function SignInForm({ oauthError }: { oauthError: boolean }) {
+export default function SignInForm({ googleEnabled = false }: { googleEnabled?: boolean }) {
   const t = useTranslations("auth");
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   const [mode, setMode] = useState<Mode>("signin");
   const [name, setName] = useState("");
@@ -35,8 +28,10 @@ export default function SignInForm({ oauthError }: { oauthError: boolean }) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState<string | null>(oauthError ? t("errOauth") : null);
-  const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(() => {
+    const oauthError = searchParams.get("error");
+    return oauthError && (OAUTH_ERROR_KEYS as readonly string[]).includes(oauthError) ? oauthError : null;
+  });
   const [pending, startTransition] = useTransition();
 
   function validate(): FieldErrors {
@@ -79,59 +74,24 @@ export default function SignInForm({ oauthError }: { oauthError: boolean }) {
           setFormError(t(result.error ?? "generic"));
           return;
         }
-        if (result.needsEmailConfirm) {
-          setConfirmEmail(email.trim());
-          return;
+        // Phase 9a: the account exists but needs the emailed OTP; no session
+        // starts until /verify-email completes.
+        router.replace(`/verify-email?email=${encodeURIComponent(email)}`);
+        return;
+      }
+      const result: { ok: boolean; error?: AuthError } = await signInAction(email, password);
+      if (!result.ok) {
+        setFormError(t(result.error ?? "generic"));
+        if (result.error === "unverified") {
+          // Correct credentials for an unverified account: the OTP was
+          // re-sent server-side; land on the verify screen.
+          router.replace(`/verify-email?email=${encodeURIComponent(email)}`);
         }
-      } else {
-        const result: { ok: boolean; error?: AuthError } = await signInAction(email, password);
-        if (!result.ok) {
-          setFormError(t(result.error ?? "generic"));
-          return;
-        }
+        return;
       }
       router.replace("/");
       router.refresh();
     });
-  }
-
-  function google() {
-    if (pending) return;
-    setFormError(null);
-    startTransition(async () => {
-      const result = await signInWithGoogleAction();
-      if (result.ok && result.url) {
-        window.location.href = result.url;
-        return;
-      }
-      setFormError(t("errOauth"));
-    });
-  }
-
-  if (confirmEmail) {
-    return (
-      <section className="card !p-8 flex flex-col items-center gap-4 text-center">
-        <span className="bg-green-soft text-green flex size-14 items-center justify-center rounded-full">
-          <EnvelopeSimple size={26} weight="fill" aria-hidden />
-        </span>
-        <div className="flex flex-col gap-1">
-          <h2 className="card-title text-[19px]">{t("checkEmailTitle")}</h2>
-          <p className="text-ink-2 text-[13.5px] font-semibold">
-            {t("checkEmailBody", { email: confirmEmail })}
-          </p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => {
-            setConfirmEmail(null);
-            setMode("signin");
-          }}
-        >
-          {t("toSignIn")}
-        </button>
-      </section>
-    );
   }
 
   const isSignUp = mode === "signup";
@@ -255,16 +215,30 @@ export default function SignInForm({ oauthError }: { oauthError: boolean }) {
         </button>
       </form>
 
-      <div className="flex items-center gap-3" aria-hidden>
-        <span className="bg-border h-px flex-1" />
-        <span className="text-muted text-[11.5px] font-bold">{t("orDivider")}</span>
-        <span className="bg-border h-px flex-1" />
-      </div>
+      {!isSignUp && (
+        <p className="text-center text-[13px] font-semibold">
+          <Link
+            href="/forgot-password"
+            className="text-primary hover:text-primary-hover focus-visible:ring-primary-soft rounded font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px]"
+          >
+            {t("forgotPassword")}
+          </Link>
+        </p>
+      )}
 
-      <button type="button" className="btn btn-secondary w-full" disabled={pending} onClick={google}>
-        <GoogleLogo size={17} aria-hidden />
-        {pending ? t("googlePending") : t("googleButton")}
-      </button>
+      {googleEnabled && (
+        <>
+          <div className="flex items-center gap-3" aria-hidden>
+            <span className="bg-border h-px flex-1" />
+            <span className="text-muted text-[11.5px] font-bold">{t("orDivider")}</span>
+            <span className="bg-border h-px flex-1" />
+          </div>
+          <a href="/auth/google/start" className="btn btn-secondary w-full">
+            <GoogleLogo size={17} aria-hidden />
+            {t("googleButton")}
+          </a>
+        </>
+      )}
 
       <p className="text-ink-2 text-center text-[13px] font-semibold">
         {isSignUp ? t("haveAccount") : t("noAccount")}{" "}

@@ -1,6 +1,6 @@
 import { useTranslations } from "next-intl";
 
-// Temporary placeholder for screens that are not built yet.
+// Temporary placeholder for screens built in later Phase 1 tasks.
 export default function StubScreen({ titleKey }: { titleKey: string }) {
   const t = useTranslations("nav");
   const tCommon = useTranslations("common");

@@ -2,11 +2,11 @@ import { getTranslations } from "next-intl/server";
 
 import PageHeader from "@/components/ui/page-header";
 import QuickGame from "@/components/minigames/quick-game";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 
 export default async function QuickGamePage() {
   const t = await getTranslations("minigames");
-  const provider = getDataProvider();
+  const provider = getSessionProvider();
 
   // Pool the option-based questions of every course's lesson quizzes; a course
   // that fails to load just contributes nothing. getQuizForLesson looks the

@@ -1,5 +1,5 @@
 // Data contract for the whole app.
-// Reads go through the mock adapter (src/lib/mock); production swaps in
+// Phase 1 reads this through the mock adapter (src/lib/mock); Phase 2 swaps in
 // a Supabase implementation without changing these types or any component.
 // All dates are ISO strings so they survive server -> client serialization.
 
@@ -136,7 +136,7 @@ export interface QuizAttempt {
   scorePct: number;
   correctCount: number;
   totalCount: number;
-  /** topic is always present; legacy rows lack it and the gap engine skips them */
+  /** topic is present from Phase 4 on; legacy rows lack it and the gap engine skips them */
   perQuestion: { questionId: string; given: string; correct: boolean; topic?: string }[];
   completedAt: string;
 }
@@ -170,6 +170,13 @@ export interface StudyPlanEntry {
 }
 
 export type SessionKind = "lesson" | "flashcards" | "quiz" | "review" | "minigame";
+
+/**
+ * Every XP ledger source: the study session kinds plus the phase 9c
+ * `library_upload` award (the single XP-principle amendment — an accepted
+ * shared-library upload, +10, capped at 3 per local day).
+ */
+export type XpSource = SessionKind | "library_upload";
 
 export interface StudySession {
   id: string;
@@ -274,7 +281,7 @@ export interface ReviewSuggestion {
 
 export interface DashboardData {
   todayFocus: {
-    /** null = nothing to prioritize yet */
+    /** null = nothing to prioritize yet; real scoring arrives in Phase 4 */
     primary: FocusAction | null;
     alternatives: FocusAction[];
     stats: FocusStat[];
@@ -318,4 +325,103 @@ export interface ProgressData {
   courseMastery: CourseProgress[];
   gaps: KnowledgeGap[];
   recentSessions: StudySession[];
+}
+
+// ============================================================ shared library (Phase 9c)
+
+export type LibraryDocType = "pdf" | "docx" | "txt";
+
+export interface School {
+  id: string;
+  name: string;
+  shortName?: string;
+}
+
+export interface Subject {
+  id: string;
+  name: string;
+}
+
+/** Browse filter — both keys optional; the catalogs are curated, so ids only. */
+export interface LibraryDocumentFilter {
+  schoolId?: string;
+  subjectId?: string;
+}
+
+/**
+ * A published library document as the browse list shows it. Shared content:
+ * the card never carries the raw text or preview payload.
+ */
+export interface LibraryDocumentCard {
+  id: string;
+  title: string;
+  type: LibraryDocType;
+  wordCount: number;
+  downloadsCount: number;
+  schoolId: string;
+  schoolName: string;
+  subjectId: string;
+  subjectName: string;
+  courseCode?: string;
+  createdAt: string;
+}
+
+/**
+ * One library document for the view page. `text` rides on txt documents
+ * (the one upload-time extraction), `previewHtml` on docx (the upload-time
+ * HTML conversion) and `previewUrl` on pdf (a short-lived presigned GET URL
+ * the iframe loads directly from R2). The other fields stay undefined.
+ */
+export interface LibraryDocumentDetail extends LibraryDocumentCard {
+  text?: string;
+  previewHtml?: string;
+  previewUrl?: string;
+}
+
+/**
+ * Data-only wallet state for the i18n templates (the provider never emits UI
+ * strings). balance = SUM(download_grants.amount) - COUNT(library_downloads).
+ */
+export interface DownloadWalletInfo {
+  balance: number;
+  level: number;
+  xp: number;
+  /** XP still needed for the next level-up bundle (0 when none remains) */
+  xpToNextLevel: number;
+  /** the bundle waiting at the next level (0 from level 10 up) */
+  nextLevelUpAmount: number;
+  /** this week's drip amount at the current level (0 at level 1) */
+  weeklyAmount: number;
+}
+
+export type LibraryDownloadResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: "insufficientCredits"; wallet: DownloadWalletInfo };
+
+// ============================================================ tutor conversations (Phase 7)
+
+export interface TutorConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+  /** ISO timestamp of the turn */
+  at: string;
+}
+
+export interface TutorConversation {
+  id: string;
+  /** null when the parent course was deleted — history survives the course */
+  courseId: string | null;
+  title: string;
+  messages: TutorConversationTurn[];
+  /** null while the conversation is active; archived conversations are exempt from the cap */
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TutorConversationList {
+  /** newest-touched first */
+  active: TutorConversation[];
+  /** newest-touched first */
+  archived: TutorConversation[];
 }

@@ -2,11 +2,11 @@ import { getTranslations } from "next-intl/server";
 
 import PageHeader from "@/components/ui/page-header";
 import GapGame from "@/components/minigames/gap-game";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 
 export default async function GapGamePage() {
   const t = await getTranslations("minigames");
-  const cards = (await getDataProvider().getDueFlashcards()).map((card) => ({
+  const cards = (await getSessionProvider().getDueFlashcards()).map((card) => ({
     front: card.front,
     back: card.back,
   }));

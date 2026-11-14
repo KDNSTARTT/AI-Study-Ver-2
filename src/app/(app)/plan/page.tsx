@@ -2,11 +2,11 @@ import { getTranslations } from "next-intl/server";
 
 import PlanWeekGrid from "@/components/plan/plan-week-grid";
 import PageHeader from "@/components/ui/page-header";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 
 export default async function PlanPage() {
   const [entries, t] = await Promise.all([
-    getDataProvider().getStudyPlan(),
+    getSessionProvider().getStudyPlan(),
     getTranslations("plan"),
   ]);
 

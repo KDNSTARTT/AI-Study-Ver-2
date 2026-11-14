@@ -4,12 +4,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import QuizRunner from "@/components/quiz/quiz-runner";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 import type { ContentSource, Quiz } from "@/lib/types";
 
 async function loadQuiz(id: string): Promise<Quiz | null> {
   try {
-    return await getDataProvider().getQuiz(id);
+    return await getSessionProvider().getQuiz(id);
   } catch {
     return null;
   }

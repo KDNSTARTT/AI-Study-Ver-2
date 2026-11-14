@@ -1,27 +1,41 @@
-// Mock data: plausible, Vietnamese, intentionally not "too clean"
+// Phase 1 mock data: plausible, Vietnamese, intentionally not "too clean"
 // (9.4 hours, 42% accuracy). Dates are computed relative to today so the
 // prototype always shows fresh deadlines. Nothing here persists.
 
-import type { DataProvider } from "../data-provider";
+import type { DataProvider, LibraryDocumentUploadInput } from "../data-provider";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { deriveGaps } from "../gaps";
 import { scoreFocus } from "../focus";
 import {
   XP_PER_SESSION_KIND,
+  XP_PER_SOURCE,
   dayIsoOf,
   deriveAchievements,
+  levelFromXp,
   startOfLocalWeek,
   streakFromSessionDays,
   xpEventKey,
 } from "../gamification";
+import {
+  DOWNLOAD_CREDITS_CAP,
+  levelUpBundleFor,
+  pendingDownloadGrants,
+  weeklyDripFor,
+} from "../library-wallet";
 import { minutesFromElapsed } from "../sessions";
+import { LIBRARY_UPLOAD_DAILY_CAP, TUTOR_CONVERSATION_CAP } from "../constants";
 import type {
   Course,
   DashboardData,
   DayHours,
+  DownloadWalletInfo,
   Flashcard,
   KnowledgeGap,
   Lesson,
+  LibraryDocumentCard,
+  LibraryDocumentDetail,
+  LibraryDocumentFilter,
+  LibraryDownloadResult,
   Material,
   MaterialAnalysis,
   Profile,
@@ -29,11 +43,17 @@ import type {
   ProgressData,
   Quiz,
   ReviewSuggestion,
+  School,
   SessionKind,
+  Subject,
   SrsRating,
   StudyPlanEntry,
   StudySession,
   Task,
+  TutorConversation,
+  TutorConversationList,
+  TutorConversationTurn,
+  XpSource,
 } from "../types";
 
 const WEEKDAY_LABELS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"] as const;
@@ -939,7 +959,7 @@ const studySessions: StudySession[] = [
 const xpLedger: Array<{
   id: string;
   amount: number;
-  source: SessionKind;
+  source: XpSource;
   description: string;
   awardedAt: string;
 }> = studySessions.map((session) => ({
@@ -1039,8 +1059,88 @@ let userQuizCount = 0;
 let userGapCount = 0;
 let userSessionCount = 0;
 let userXpCount = 0;
+let userConversationCount = 0;
+let userLibraryCount = 0;
 /** attempts recorded this session; feeds recomputeGaps (lost on server restart) */
 const userQuizAttempts: QuizAttempt[] = [];
+
+/** Tutor conversation history (Phase 7): in-memory, lost on server restart.
+ * Array order IS last-touched order — create pushes, every update moves the
+ * row to the end — mirroring the real provider's updated_at-desc lists. */
+const tutorConversations: TutorConversation[] = [];
+
+// ---------- Shared library (phase 9c): demo documents + the same wallet rules ----------
+// The mock walks the SAME pure schedules (src/lib/library-wallet.ts) as the D1
+// provider so the prototype cannot lie about the credits rules. The demo user
+// owns no documents and starts level 1, so downloads land on the wallet
+// rejection — the honest demo of the level gate.
+
+const librarySchools: School[] = [
+  { id: "school-bkhn", name: "Trường Đại học Bách khoa Hà Nội", shortName: "Bách khoa Hà Nội" },
+  { id: "school-neu", name: "Trường Đại học Kinh tế Quốc dân", shortName: "Kinh tế Quốc dân" },
+];
+
+const librarySubjects: Subject[] = [
+  { id: "subject-giai-tich", name: "Giải tích" },
+  { id: "subject-ctdl", name: "Cấu trúc dữ liệu và giải thuật" },
+  { id: "subject-vi-mo", name: "Kinh tế vi mô" },
+];
+
+type MockLibraryDocument = LibraryDocumentDetail & {
+  fileHash: string;
+};
+
+const libraryDocuments: MockLibraryDocument[] = [
+  {
+    id: "lib-demo-1",
+    title: "Giải tích 2: Chuỗi số và hội tụ",
+    type: "txt",
+    wordCount: 1840,
+    downloadsCount: 12,
+    schoolId: "school-bkhn",
+    schoolName: "Trường Đại học Bách khoa Hà Nội",
+    subjectId: "subject-giai-tich",
+    subjectName: "Giải tích",
+    courseCode: "MI2021",
+    createdAt: isoDate(-4),
+    fileHash: "demo-hash-1",
+    text: "CHƯƠNG 3: CHUỖI SỐ\n\n1. Định nghĩa. Cho dãy số (u_n). Chuỗi số là tổng u_1 + u_2 + ... + u_n + ...\n\n2. Điều kiện cần. Nếu chuỗi số hội tụ thì u_n -> 0 khi n -> vô cực. Điều kiện này KHÔNG đủ: chuỗi điều hòa u_n = 1/n có u_n -> 0 nhưng phân kỳ.\n\n3. Chuỗi hình học. Sum(q^n) hội tụ khi |q| < 1 với tổng 1/(1-q), phân kỳ khi |q| >= 1.\n\n4. Tiêu chuẩn so sánh, tiêu chuẩn tỉ số d'Alembert và tiêu chuẩn căn thức Cauchy: các bước kiểm tra hội tụ cho chuỗi dương.\n\n5. Chuỗi đan dấu: tiêu chuẩn Leibniz và phần dư. Chuỗi phân nghiêng: hội tụ tuyệt đối kéo theo hội tụ thường.",
+  },
+  {
+    id: "lib-demo-2",
+    title: "Cấu trúc dữ liệu: Cây nhị phân tìm kiếm",
+    type: "docx",
+    wordCount: 2260,
+    downloadsCount: 7,
+    schoolId: "school-bkhn",
+    schoolName: "Trường Đại học Bách khoa Hà Nội",
+    subjectId: "subject-ctdl",
+    subjectName: "Cấu trúc dữ liệu và giải thuật",
+    createdAt: isoDate(-2),
+    fileHash: "demo-hash-2",
+    previewHtml:
+      "<h2>Cây nhị phân tìm kiếm (BST)</h2><p><strong>Tính chất:</strong> với mọi nút, các khóa ở cây con trái nhỏ hơn khóa của nút và các khóa ở cây con phải lớn hơn.</p><ul><li>Tìm kiếm, chèn, xóa: O(h) với h là chiều cao cây.</li><li>Cây cân bằng (AVL, đỏ-đen) giữ h = O(log n).</li><li>Duyệt inorder cho dãy khóa tăng dần.</li></ul><p>Xóa nút có hai con: thay bằng nút nhỏ nhất của cây con phải (successor) hoặc nút lớn nhất của cây con trái (predecessor).</p>",
+  },
+  {
+    id: "lib-demo-3",
+    title: "Kinh tế vi mô: Cung cầu và thặng dư",
+    type: "pdf",
+    wordCount: 940,
+    downloadsCount: 21,
+    schoolId: "school-neu",
+    schoolName: "Trường Đại học Kinh tế Quốc dân",
+    subjectId: "subject-vi-mo",
+    subjectName: "Kinh tế vi mô",
+    createdAt: isoDate(-1),
+    fileHash: "demo-hash-3",
+  },
+];
+
+/** The wallet rows: append-only, same shape as the D1 tables. */
+const libraryGrants: { kind: "level_up" | "weekly"; periodKey: string; amount: number }[] = [];
+const libraryDownloads: { documentId: string; downloadedAt: string }[] = [];
+/** One report per user per document (the demo has one user). */
+const libraryReports = new Set<string>();
 
 const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-calc2": 42,
@@ -1454,7 +1554,7 @@ export const mockDataProvider: DataProvider = {
     return session;
   },
 
-  async awardXp(input: { source: SessionKind; eventKey: string }): Promise<void> {
+  async awardXp(input: { source: XpSource; eventKey: string }): Promise<void> {
     // Same app-level double-award guard as the real provider (no unique
     // constraint on the ledger): one row per source + event key.
     const exists = xpLedger.some(
@@ -1463,7 +1563,7 @@ export const mockDataProvider: DataProvider = {
     if (exists) return;
     xpLedger.push({
       id: `xp-user-${++userXpCount}`,
-      amount: XP_PER_SESSION_KIND[input.source],
+      amount: XP_PER_SOURCE[input.source],
       source: input.source,
       description: input.eventKey,
       awardedAt: new Date().toISOString(),
@@ -1558,6 +1658,222 @@ export const mockDataProvider: DataProvider = {
       gaps: knowledgeGaps,
       recentSessions: studySessions,
     };
+  },
+
+  // ---------- tutor conversations (Phase 7) ----------
+
+  async getTutorConversations(): Promise<TutorConversationList> {
+    // last-touched order mirrors the real provider's updated_at-desc lists
+    const newestFirst = [...tutorConversations].reverse();
+    return {
+      active: newestFirst.filter((c) => c.archivedAt === null),
+      archived: newestFirst.filter((c) => c.archivedAt !== null),
+    };
+  },
+
+  async createTutorConversation(input: {
+    courseId: string | null;
+    title: string;
+    messages: TutorConversationTurn[];
+  }): Promise<TutorConversation> {
+    // sliding-window cap: prune the oldest active rows to make room (archived exempt)
+    const active = tutorConversations.filter((c) => c.archivedAt === null);
+    const overflow = active.length + 1 - TUTOR_CONVERSATION_CAP;
+    if (overflow > 0) {
+      const doomed = new Set(active.slice(0, overflow).map((c) => c.id));
+      for (let i = tutorConversations.length - 1; i >= 0; i--) {
+        if (doomed.has(tutorConversations[i].id)) tutorConversations.splice(i, 1);
+      }
+    }
+    const now = new Date().toISOString();
+    const conversation: TutorConversation = {
+      id: `tc-user-${++userConversationCount}`,
+      courseId: input.courseId,
+      title: input.title,
+      messages: input.messages,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    tutorConversations.push(conversation);
+    return conversation;
+  },
+
+  async appendTutorTurn(
+    conversationId: string,
+    turns: TutorConversationTurn[],
+  ): Promise<TutorConversation> {
+    const conversation = tutorConversations.find((c) => c.id === conversationId);
+    if (!conversation) throw new Error(`Tutor conversation not found: ${conversationId}`);
+    conversation.messages = [...conversation.messages, ...turns];
+    // sending a message in an archived conversation reactivates it
+    conversation.archivedAt = null;
+    conversation.updatedAt = new Date().toISOString();
+    tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
+    tutorConversations.push(conversation);
+    return conversation;
+  },
+
+  async renameTutorConversation(conversationId: string, title: string): Promise<void> {
+    const conversation = tutorConversations.find((c) => c.id === conversationId);
+    if (!conversation) return;
+    conversation.title = title;
+    conversation.updatedAt = new Date().toISOString();
+    tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
+    tutorConversations.push(conversation);
+  },
+
+  async setTutorConversationArchived(conversationId: string, archived: boolean): Promise<void> {
+    const conversation = tutorConversations.find((c) => c.id === conversationId);
+    if (!conversation) return;
+    conversation.archivedAt = archived ? new Date().toISOString() : null;
+    conversation.updatedAt = new Date().toISOString();
+    tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
+    tutorConversations.push(conversation);
+  },
+
+  async deleteTutorConversation(conversationId: string): Promise<void> {
+    const idx = tutorConversations.findIndex((c) => c.id === conversationId);
+    if (idx >= 0) tutorConversations.splice(idx, 1);
+  },
+
+  // ---- shared library (phase 9c): same wallet rules as the D1 provider ----
+
+  async getLibraryCatalog() {
+    return { schools: [...librarySchools], subjects: [...librarySubjects] };
+  },
+
+  async getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]> {
+    return libraryDocuments
+      .filter(
+        (doc) =>
+          (!filter?.schoolId || doc.schoolId === filter.schoolId) &&
+          (!filter?.subjectId || doc.subjectId === filter.subjectId),
+      )
+      .map((doc) => {
+        // The browse card never carries the preview payloads.
+        const card = { ...doc } as Partial<LibraryDocumentDetail>;
+        delete card.text;
+        delete card.previewHtml;
+        delete card.previewUrl;
+        return card as LibraryDocumentCard;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  },
+
+  async getLibraryDocument(id: string): Promise<LibraryDocumentDetail> {
+    const doc = libraryDocuments.find((d) => d.id === id);
+    if (!doc) throw new Error(`Library document not found: ${id}`);
+    return doc;
+  },
+
+  async downloadLibraryDocument(id: string): Promise<LibraryDownloadResult> {
+    const doc = libraryDocuments.find((d) => d.id === id);
+    if (!doc) throw new Error(`Library document not found: ${id}`);
+
+    const xp = derivedProfile().xp;
+    const level = levelFromXp(xp);
+    const weekStartIso = dayIsoOf(startOfLocalWeek(new Date()).toISOString());
+    const balanceBefore =
+      libraryGrants.reduce((sum, g) => sum + g.amount, 0) - libraryDownloads.length;
+    // The same clamp as the D1 provider: skip-whole while the headroom is too
+    // small, never insert a reduced amount, never cross the cap.
+    let headroom = Math.max(0, DOWNLOAD_CREDITS_CAP - balanceBefore);
+    for (const grant of pendingDownloadGrants(level, weekStartIso)) {
+      if (libraryGrants.some((g) => g.kind === grant.kind && g.periodKey === grant.periodKey)) continue;
+      if (grant.amount > headroom) continue;
+      libraryGrants.push({ kind: grant.kind, periodKey: grant.periodKey, amount: grant.amount });
+      headroom -= grant.amount;
+    }
+    const balance =
+      libraryGrants.reduce((sum, g) => sum + g.amount, 0) - libraryDownloads.length;
+    if (balance < 1) {
+      const wallet: DownloadWalletInfo = {
+        balance,
+        level,
+        xp,
+        xpToNextLevel: level < 10 ? level * 500 - xp : 0,
+        nextLevelUpAmount: level < 10 ? levelUpBundleFor(level + 1) ?? 0 : 0,
+        weeklyAmount: weeklyDripFor(level),
+      };
+      return { ok: false, reason: "insufficientCredits", wallet };
+    }
+
+    libraryDownloads.push({ documentId: id, downloadedAt: new Date().toISOString() });
+    doc.downloadsCount += 1;
+    // A data URL makes the txt download actually save a file in the demo;
+    // docx/pdf have no bytes in mock mode, the URL is a placeholder.
+    const url =
+      doc.type === "txt"
+        ? `data:text/plain;charset=utf-8,${encodeURIComponent(doc.text ?? "")}`
+        : `mock://library/${id}`;
+    return { ok: true, url };
+  },
+
+  async reportLibraryDocument(id: string): Promise<void> {
+    if (!libraryDocuments.some((d) => d.id === id)) {
+      throw new Error(`Library document not found: ${id}`);
+    }
+    libraryReports.add(id);
+  },
+
+  async findLibraryDocumentByHash(fileHash: string): Promise<{ id: string } | null> {
+    const doc = libraryDocuments.find((d) => d.fileHash === fileHash);
+    return doc ? { id: doc.id } : null;
+  },
+
+  async createLibraryDocument(
+    input: LibraryDocumentUploadInput,
+  ): Promise<{ id: string; xpAwarded: boolean }> {
+    // Same catalog existence probes as the D1 provider.
+    const school = librarySchools.find((s) => s.id === input.schoolId);
+    if (!school) throw new Error(`School not found: ${input.schoolId}`);
+    const subject = librarySubjects.find((s) => s.id === input.subjectId);
+    if (!subject) throw new Error(`Subject not found: ${input.subjectId}`);
+
+    // The mock has no storage bucket: the upload step always succeeds.
+    const id = `lib-user-${++userLibraryCount}`;
+    libraryDocuments.push({
+      id,
+      title: input.title,
+      type: input.type,
+      wordCount: input.wordCount,
+      downloadsCount: 0,
+      schoolId: input.schoolId,
+      schoolName: school.name,
+      subjectId: input.subjectId,
+      subjectName: subject.name,
+      courseCode: input.courseCode,
+      createdAt: new Date().toISOString(),
+      fileHash: input.fileHash,
+      ...(input.type === "txt" ? { text: input.rawText } : {}),
+      ...(input.type === "docx" && input.previewHtml ? { previewHtml: input.previewHtml } : {}),
+    });
+
+    // The same amended XP rule: +10 while today's uploads are under the cap.
+    // The cap counts only the demo user's own uploads (lib-user-*); the
+    // seeded demo documents belong to other students.
+    const dayStartIso = dayIsoOf(new Date().toISOString());
+    const todaysCount = libraryDocuments.filter(
+      (doc) => doc.id.startsWith("lib-user-") && dayIsoOf(doc.createdAt) === dayStartIso,
+    ).length;
+    let xpAwarded = false;
+    if (todaysCount <= LIBRARY_UPLOAD_DAILY_CAP) {
+      const exists = xpLedger.some(
+        (row) => row.source === "library_upload" && row.description === `libup:${id}`,
+      );
+      if (!exists) {
+        xpLedger.push({
+          id: `xp-user-${++userXpCount}`,
+          amount: XP_PER_SOURCE.library_upload,
+          source: "library_upload",
+          description: `libup:${id}`,
+          awardedAt: new Date().toISOString(),
+        });
+      }
+      xpAwarded = true;
+    }
+    return { id, xpAwarded };
   },
 };
 

@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 /*
-  Design tokens — project source of truth
+  Design tokens — source of truth: docs/design.md
   Palette "Energetic Tangerine" · Claymorphism · Direction A "Refined Playful"
-  Never invent values here that are not part of the design tokens.
+  Never invent values here that are not recorded in docs/design.md.
 */
 :root {
   --bg: #faf7f2;
@@ -93,7 +93,7 @@ body::after {
   }
 }
 
-/* ---------- Shared primitives (values from the design tokens) ---------- */
+/* ---------- Shared primitives (values from docs/design.md + design-sample.html) ---------- */
 
 .card {
   background: var(--surface);
@@ -199,4 +199,32 @@ body::after {
 .input:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3.5px var(--primary-soft);
+}
+
+/* ---------- Library docx preview (phase 9c): the upload-time mammoth HTML ---------- */
+.docx-preview h1,
+.docx-preview h2,
+.docx-preview h3 {
+  font-family: var(--font-baloo), "Segoe UI", system-ui, sans-serif;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 14px 0 6px;
+}
+.docx-preview p,
+.docx-preview ul,
+.docx-preview ol {
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.65;
+  margin: 6px 0;
+  padding-left: 0;
+}
+.docx-preview ul,
+.docx-preview ol {
+  padding-left: 20px;
+}
+.docx-preview img {
+  max-width: 100%;
+  border-radius: var(--r-btn);
 }

@@ -1,8 +1,8 @@
--- AI Study — 0004_ownership_policies.sql
+-- AI Study — 0004_ownership_policies.sql (hardening mini-phase, Batch 2 / T7)
 -- Apply like 0003: Supabase Dashboard → SQL editor → paste → Run.
 -- (Separate file because 0003 is already applied to the live project.)
 --
--- materials.course_id and study_sessions.course_id are caller-
+-- Audit F2: materials.course_id and study_sessions.course_id are caller-
 -- supplied, and the user_id-only policies let a signed-in user attach their
 -- rows to ANOTHER user's course (cross-tenant integrity pollution; reads stay
 -- RLS-scoped, so nothing leaks). These policies additionally require the

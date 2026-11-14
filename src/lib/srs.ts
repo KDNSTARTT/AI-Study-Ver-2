@@ -24,7 +24,10 @@ export function applyRating(
       break;
     case "easy":
       ease += 0.15;
-      intervalDays = Math.round(intervalDays * ease * 1.3);
+      // Floor at 1 day: a first review starts from intervalDays 0, so
+      // round(0 * …) stays 0 and the card would come back due the same
+      // day — inverting Easy against Good/Hard (both floored at 1).
+      intervalDays = Math.max(1, Math.round(intervalDays * ease * 1.3));
       break;
   }
   return {

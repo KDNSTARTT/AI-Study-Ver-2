@@ -2,7 +2,7 @@
 // component referencing a translation key that no catalog defines renders a
 // raw key (and logs a console warning) instead of failing any build or test.
 // This sweep resolves each `t("key")` to its namespace statically and asserts
-// the key exists in BOTH locales. It was added after a real
+// the key exists in BOTH locales. It was added in Phase 3 Task 6 after a real
 // miss (`auth.toSignIn`) survived every build/lint/test gate.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -127,7 +127,7 @@ describe("message catalogs", () => {
   });
 
   it("carry display units inside value templates (provider data is unit-free)", () => {
-    // regression guard: the dashboard accuracy stat shipped the
+    // Task 3 regression guard: the dashboard accuracy stat shipped the
     // template "{pct}" and silently rendered "42" instead of "42%" — the
     // provider sends bare numbers, so the unit belongs to the template.
     for (const [locale, catalog] of [
@@ -147,8 +147,8 @@ describe("message catalogs", () => {
     }
   });
 
-  it("never put an em-dash in UI copy (the project conventions rule)", () => {
-    // The catalogs ARE the UI copy; the project conventions forbid em-dashes there. This
+  it("never put an em-dash in UI copy (AGENTS.md rule)", () => {
+    // The catalogs ARE the UI copy; AGENTS.md forbids em-dashes there. This
     // rule was previously unenforced — an em-dash shipped in
     // dashboard.recentAccuracyEmptyValue and survived every gate.
     for (const [locale, catalog] of Object.entries({ vi, en })) {
@@ -161,7 +161,7 @@ describe("message catalogs", () => {
   });
 
   it("every message parses as valid ICU (a broken message renders the raw key)", () => {
-    // `review.gapReason` used an ICU `select` with no `other`
+    // Phase 4 Task 7: `review.gapReason` used an ICU `select` with no `other`
     // clause, so next-intl threw INVALID_MESSAGE and the Review suggestion
     // rendered the literal key "review.gapReason". The key-existence sweep
     // above cannot see this — only a live render or a real parse does.
@@ -190,7 +190,7 @@ describe("message catalogs", () => {
   });
 });
 
-// ---------- dynamic key maps + provider-emitted keys ----------
+// ---------- Phase 5 Task 6: dynamic key maps + provider-emitted keys ----------
 
 /**
  * Component-side maps whose VALUES are catalog keys (the literal key sweep
@@ -224,7 +224,7 @@ function constBlockKeys(source: string, constName: string): string[] {
   return [...block[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
 }
 
-describe("dynamic key maps", () => {
+describe("dynamic key maps (Phase 4/5)", () => {
   const vi = loadCatalog("vi");
   const en = loadCatalog("en");
 
@@ -278,7 +278,7 @@ describe("dynamic key maps", () => {
   });
 });
 
-describe("hardcoded UI copy", () => {
+describe("hardcoded UI copy (Phase 5 Task 6)", () => {
   it("keeps Vietnamese UI copy in the catalogs, not the component source", () => {
     // Mock demo content (src/lib/mock) is the one allowed Vietnamese home;
     // components and app screens must hold zero Vietnamese outside comments.

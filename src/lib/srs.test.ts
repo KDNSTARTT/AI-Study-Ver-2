@@ -43,6 +43,15 @@ describe("applyRating — SM-2 progression per rating", () => {
     expect(easy.intervalDays).toBe(3);
   });
 
+  it("first 'easy' graduates like 'good': floor 1 day, not due again today", () => {
+    // Round(0 * 2.65 * 1.3) is 0 — without the floor a brand-new card rated
+    // Easy stays due the same day, inverting Easy against Good (1 day).
+    const easy = applyRating(fresh(), "easy", NOW);
+    expect(easy.ease).toBe(2.65);
+    expect(easy.intervalDays).toBe(1);
+    expectDueAt(easy.dueAt, 2025, 0, 9);
+  });
+
   it("'hard' shrinks ease by 0.15, floor 1.3, and grows interval by 1.2", () => {
     const once = applyRating(fresh(), "good", NOW); // 1 day
     const hard = applyRating(once, "hard", NOW); // 1 * 1.2 = 1.2 → 1

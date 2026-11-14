@@ -41,7 +41,7 @@ vi.mock("@/lib/data-provider", () => ({
   }),
 }));
 
-vi.mock("@/lib/supabase/config", () => ({ isSupabaseConfigured: () => true }));
+vi.mock("@/lib/cloudflare/config", () => ({ isD1EnvPresent: () => true }));
 
 // prompts.ts (unmocked) imports sampleText from the real chat module, so keep
 // the actual exports and override only chatJSON.

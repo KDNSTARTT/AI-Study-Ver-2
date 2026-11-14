@@ -9,13 +9,13 @@ import UploadMaterialDialog from "@/components/materials/upload-material-dialog"
 import SectionCard from "@/components/ui/section-card";
 import { EmptyState } from "@/components/ui/state-blocks";
 import { COURSE_SOFT_CLASS } from "@/lib/course-color";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 import { daysUntil } from "@/lib/dates";
 import type { CourseDetail, MaterialAnalysis } from "@/lib/types";
 
 async function loadCourse(id: string): Promise<CourseDetail | null> {
   try {
-    return await getDataProvider().getCourse(id);
+    return await getSessionProvider().getCourse(id);
   } catch {
     return null;
   }
@@ -23,7 +23,7 @@ async function loadCourse(id: string): Promise<CourseDetail | null> {
 
 async function loadAnalyses(id: string): Promise<Record<string, MaterialAnalysis>> {
   try {
-    const analyses = await getDataProvider().getMaterialAnalyses(id);
+    const analyses = await getSessionProvider().getMaterialAnalyses(id);
     return Object.fromEntries(analyses.map((analysis) => [analysis.materialId, analysis]));
   } catch {
     return {};

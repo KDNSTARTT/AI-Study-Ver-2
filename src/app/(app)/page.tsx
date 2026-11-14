@@ -1,8 +1,7 @@
 import { getTranslations } from "next-intl/server";
 
-import { getDataProvider } from "@/lib/data-provider";
 import { greetingKeyForHour } from "@/lib/greeting";
-import { getSessionProfile } from "@/lib/session-profile";
+import { getSessionProfile, getSessionProvider } from "@/lib/session-profile";
 
 import AddCourseForm from "@/components/dashboard/add-course-form";
 import DeadlineList from "@/components/dashboard/deadline-list";
@@ -13,7 +12,7 @@ import TodayFocus from "@/components/dashboard/today-focus";
 
 export default async function DashboardPage() {
   const [data, profile, t] = await Promise.all([
-    getDataProvider().getDashboard(),
+    getSessionProvider().getDashboard(),
     getSessionProfile(),
     getTranslations("dashboard"),
   ]);

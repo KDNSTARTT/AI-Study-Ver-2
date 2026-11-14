@@ -1,4 +1,4 @@
--- AI Study — 0001_init.sql
+-- AI Study — 0001_init.sql (Phase 2)
 -- Full schema: 13 tables + RLS + handle_new_user trigger + private storage bucket.
 --
 -- How to apply:
@@ -91,11 +91,11 @@ create table public.materials (
   course_id uuid not null references public.courses (id) on delete cascade,
   name text not null,
   type text not null check (type in ('pdf', 'docx', 'txt', 'paste')),
-  -- pending = uploaded (text extracted), awaiting AI analysis
+  -- pending = uploaded (text extracted), awaiting AI analysis (Phase 3)
   status text not null default 'pending' check (status in ('pending', 'processing', 'analyzed', 'error')),
   -- paste materials have no file, so no storage_path
   storage_path text,
-  -- extracted text, the input for AI analysis
+  -- extracted text, the input for Phase 3 AI analysis
   raw_text text,
   pages integer,
   word_count integer,
@@ -188,7 +188,7 @@ create table public.flashcards (
   topic text not null default '',
   tags text[] not null default '{}',
   source text not null default 'ai' check (source in ('ai', 'manual', 'ai_edited')),
-  -- simplified SM-2 state
+  -- simplified SM-2 state (Phase 4 wires the review loop)
   ease real not null default 2.5,
   interval_days integer not null default 0,
   due_at timestamptz not null default now(),
@@ -291,7 +291,7 @@ create policy "knowledge_gaps_delete_own" on public.knowledge_gaps
   for delete to authenticated using (user_id = auth.uid());
 
 create index knowledge_gaps_course_id_idx on public.knowledge_gaps (course_id);
--- Knowledge gaps: one row per (user, course, topic)
+-- Phase 4 recomputes gaps per topic: one row per (user, course, topic)
 create unique index knowledge_gaps_unique_topic_idx on public.knowledge_gaps (user_id, course_id, topic);
 
 -- ============================================================ tasks
@@ -398,8 +398,8 @@ create index xp_ledger_user_awarded_idx on public.xp_ledger (user_id, awarded_at
 
 -- ============================================================ storage
 
--- Private bucket for uploaded material files. Uploads only;
--- serving (signed URLs) arrives with AI analysis.
+-- Private bucket for uploaded material files. Phase 2 uploads only;
+-- serving (signed URLs) arrives with Phase 3 AI analysis.
 insert into storage.buckets (id, name, public)
 values ('materials', 'materials', false)
 on conflict (id) do nothing;

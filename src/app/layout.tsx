@@ -30,10 +30,14 @@ export default async function RootLayout({
   const messages = await getMessages();
 
   return (
-    // suppressHydrationWarning: browser extensions inject attributes (e.g. "mdl-js")
-    // on <html> before React loads, which would flag a false hydration mismatch.
+    // suppressHydrationWarning: browser extensions (Grammarly, Dark Reader, ...)
+    // inject attributes on <html> and <body> before React loads, which would
+    // flag a false hydration mismatch.
     <html lang={locale} suppressHydrationWarning>
-      <body className={`${baloo2.variable} ${nunito.variable} antialiased`}>
+      <body
+        className={`${baloo2.variable} ${nunito.variable} antialiased`}
+        suppressHydrationWarning
+      >
         <NextIntlClientProvider locale={locale} messages={messages}>
           {children}
         </NextIntlClientProvider>

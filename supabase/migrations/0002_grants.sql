@@ -1,4 +1,4 @@
--- AI Study — 0002_grants.sql
+-- AI Study — 0002_grants.sql (Phase 2)
 -- Fix for Supabase's database-hardening change: new projects no longer grant
 -- table privileges to anon/authenticated by default, so every query failed
 -- with 42501 ("GRANT SELECT ON public..."). RLS still scopes every row to its

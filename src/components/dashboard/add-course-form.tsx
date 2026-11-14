@@ -116,7 +116,7 @@ export default function AddCourseForm({ className }: { className?: string }) {
         </label>
 
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" className="btn btn-primary" disabled={pending}>
+          <button type="submit" className="btn btn-primary" disabled={!name.trim() || pending}>
             <Plus size={17} weight="bold" aria-hidden />
             {t("createCourse")}
           </button>

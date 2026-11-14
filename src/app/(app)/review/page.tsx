@@ -5,11 +5,11 @@ import GapPanel from "@/components/review/gap-panel";
 import ReviewSuggestionList from "@/components/review/review-suggestion-list";
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 import { SEVERITY_ORDER } from "@/lib/gaps";
 
 export default async function ReviewPage() {
-  const provider = getDataProvider();
+  const provider = getSessionProvider();
   const [suggestions, gaps, courses, t] = await Promise.all([
     provider.getReviewSuggestions(),
     provider.getKnowledgeGaps(),

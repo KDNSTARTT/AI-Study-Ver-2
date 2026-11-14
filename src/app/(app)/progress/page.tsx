@@ -7,8 +7,7 @@ import GapList from "@/components/progress/gap-list";
 import HoursChart from "@/components/progress/hours-chart";
 import MasteryBars from "@/components/progress/mastery-bars";
 import SessionList from "@/components/progress/session-list";
-import { getDataProvider } from "@/lib/data-provider";
-import { getSessionProfile } from "@/lib/session-profile";
+import { getSessionProfile, getSessionProvider } from "@/lib/session-profile";
 
 function StatBox({ label, value }: { label: string; value: string }) {
   return (
@@ -23,10 +22,10 @@ function StatBox({ label, value }: { label: string; value: string }) {
 
 export default async function ProgressPage() {
   const [progress, courses, profile, achievements, t] = await Promise.all([
-    getDataProvider().getProgress(),
-    getDataProvider().getCourses(),
+    getSessionProvider().getProgress(),
+    getSessionProvider().getCourses(),
     getSessionProfile(),
-    getDataProvider().getAchievements(),
+    getSessionProvider().getAchievements(),
     getTranslations("progress"),
   ]);
   const courseNames = Object.fromEntries(courses.map((c) => [c.id, c.name]));
@@ -55,10 +54,10 @@ export default async function ProgressPage() {
 
       <div className="grid grid-cols-12 gap-[18px]">
         <GamificationBlock profile={profile} achievements={achievements} className="col-span-12 lg:col-span-7" />
-        <HoursChart weeklyHours={progress.weeklyHours} className="col-span-12 lg:col-span-7" />
         <AccuracyTrendChart trend={progress.accuracyTrend} className="col-span-12 lg:col-span-5" />
+        <HoursChart weeklyHours={progress.weeklyHours} className="col-span-12 lg:col-span-7" />
         <MasteryBars mastery={progress.courseMastery} className="col-span-12 lg:col-span-5" />
-        <GapList gaps={progress.gaps} className="col-span-12 lg:col-span-7" />
+        <GapList gaps={progress.gaps} className="col-span-12" />
         <SessionList
           sessions={progress.recentSessions}
           courseNames={courseNames}

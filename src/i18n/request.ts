@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import en from "../../messages/en.json";
 import vi from "../../messages/vi.json";
 
-// URLs stay locale-free: the active locale lives in the NEXT_LOCALE
+// Phase 1 keeps URLs locale-free: the active locale lives in the NEXT_LOCALE
 // cookie, switched by the topbar toggle. If URL locales are needed later,
 // this file is the only place that changes.
 const catalogs = { vi, en } as const;

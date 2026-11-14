@@ -7,7 +7,7 @@ import { buildFlashcardsMessages, buildQuizMessages, type LessonOutline } from "
 import { flashcardsSchema, quizSchema } from "@/lib/ai/schemas";
 import { findGapSource } from "@/lib/gaps";
 import { mockCannedFlashcards, mockCannedQuiz } from "@/lib/mock/data";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { isD1EnvPresent } from "@/lib/cloudflare/config";
 import { getDataProvider } from "@/lib/data-provider";
 import type { GapStatus, KnowledgeGap, Lesson, MaterialAnalysis } from "@/lib/types";
 
@@ -52,7 +52,7 @@ interface GapContext {
 /**
  * The gap-to-source rule: generation only happens from an analyzed material
  * of the gap's course whose analysis matches the gap topic (see
- * `findGapSource`), through that material's lesson — the pattern of
+ * `findGapSource`), through that material's lesson — the Phase 3 pattern of
  * generating from the analysis, never from a bare topic string. A missing
  * source resolves to "noSource"; a failed provider READ resolves to
  * "unknown" — the wrong cause must not produce the wrong conclusion, so the
@@ -113,7 +113,7 @@ export async function generateCardsFromGapAction(
   const topic = context.gap.topic.trim();
 
   // Appending the same topic twice would bloat the deck; one topic batch is
-  // enough — further deck work happens on the lesson page.
+  // enough — further deck work happens on the lesson page (Phase 3 rules).
   const existingCards = await provider.getLessonFlashcards(context.lesson.id).catch(() => null);
   if (existingCards === null) return { ok: false, error: "unknown" };
   if (
@@ -126,7 +126,7 @@ export async function generateCardsFromGapAction(
 
   let cards;
   try {
-    if (isSupabaseConfigured()) {
+    if (isD1EnvPresent()) {
       const { system, user } = buildFlashcardsMessages(context.analysis, context.outline, {
         topic: context.gap.topic,
       });
@@ -167,14 +167,14 @@ export async function generateQuizFromGapAction(
   const context = await resolveGapSource(provider, id);
   if (typeof context === "string") return { ok: false, error: context };
 
-  // One quiz per lesson: a topic quiz cannot coexist with
+  // One quiz per lesson (Phase 3 contract): a topic quiz cannot coexist with
   // the lesson's quiz, so surface the conflict instead of overwriting.
   const existing = await provider.getQuizForLesson(context.lesson.id).catch(() => null);
   if (existing) return { ok: false, error: "quizExists" };
 
   let quiz;
   try {
-    if (isSupabaseConfigured()) {
+    if (isD1EnvPresent()) {
       const { system, user } = buildQuizMessages(context.analysis, context.outline, {
         topic: context.gap.topic,
       });

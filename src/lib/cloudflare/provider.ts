@@ -1,0 +1,1918 @@
+// D1-backed DataProvider. THE SECURITY MODEL: Supabase RLS is replaced
+// by this code. Every statement scopes by the session user (never caller
+// input): SELECT/UPDATE/DELETE carry WHERE user_id = ?, every INSERT sets
+// user_id from the session, and an insert whose caller-supplied parent id
+// (materials.course_id) must pass an ownership probe first — the 0004 policy
+// class. upsertAnalysis adds a WHERE guard on the conflict-update path so a
+// row belonging to another user is never rewritten. The cross-user isolation
+// suite is the permanent proof this scoping holds; every new method lands
+// with it green.
+import { randomUUID } from "node:crypto";
+
+import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
+import type {
+  CourseInput,
+  DataProvider,
+  LibraryDocumentUploadInput,
+  MaterialInput,
+} from "../data-provider";
+import { TUTOR_CONVERSATION_CAP, LIBRARY_PRESIGN_SECONDS, LIBRARY_UPLOAD_DAILY_CAP } from "../constants";
+import { daysUntil } from "../dates";
+import { deriveGaps, GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "../gaps";
+import { scoreFocus } from "../focus";
+import {
+  XP_PER_LEVEL,
+  XP_PER_SOURCE,
+  dayIsoOf,
+  deriveAchievements,
+  levelFromXp,
+  startOfLocalWeek,
+  streakFromSessionDays,
+} from "../gamification";
+import {
+  DOWNLOAD_CREDITS_CAP,
+  levelUpBundleFor,
+  pendingDownloadGrants,
+  weeklyDripFor,
+} from "../library-wallet";
+import { minutesFromElapsed } from "../sessions";
+import { applyRating } from "../srs";
+import {
+  toCourse,
+  toD1Lesson,
+  toD1MaterialAnalysis,
+  toD1Quiz,
+  toD1QuizAttempt,
+  toD1TutorConversation,
+  toFlashcard,
+  toKnowledgeGap,
+  toLibraryDocumentCard,
+  dayIso,
+  toMaterial,
+  toPlanEntry,
+  toProfile,
+  toSchool,
+  toStudySession,
+  toSubject,
+  toTask,
+  toTutorConversation,
+  type CourseRow,
+  type D1LessonRow,
+  type D1MaterialAnalysisRow,
+  type D1QuizAttemptRow,
+  type D1QuizRow,
+  type D1TutorConversationRow,
+  type FlashcardRow,
+  type KnowledgeGapRow,
+  type LibraryDocumentDetailRow,
+  type LibraryDocumentRow,
+  type MaterialRow,
+  type ProfileRow,
+  type SchoolRow,
+  type StudyPlanEntryRow,
+  type StudySessionRow,
+  type SubjectRow,
+  type TaskRow,
+  type TutorConversationRow,
+} from "./mappers";
+import type { D1Client } from "./d1-client";
+import { r2Env } from "./config";
+import { R2Client } from "./r2-client";
+import type {
+  Course,
+  CourseDetail,
+  DashboardData,
+  DeadlineItem,
+  DayHours,
+  DownloadWalletInfo,
+  Flashcard,
+  KnowledgeGap,
+  Lesson,
+  LibraryDocumentCard,
+  LibraryDocumentDetail,
+  LibraryDocumentFilter,
+  LibraryDownloadResult,
+  Material,
+  MaterialAnalysis,
+  ProgressData,
+  Quiz,
+  QuizAttempt,
+  ReviewSuggestion,
+  SessionKind,
+  SrsRating,
+  StudyPlanEntry,
+  StudySession,
+  Task,
+  TutorConversation,
+  TutorConversationList,
+  TutorConversationTurn,
+  XpSource,
+} from "../types";
+
+const WEEKDAY_LABELS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"] as const;
+
+// D1 rejects a statement binding more than 100 parameters ("too many SQL
+// variables", verified live 2026-10-25) — unlike Postgres, where the same
+// multi-row insert works. One flashcard row binds 8 (id, user_id, course_id,
+// lesson_id, front, back, topic, due_at), and an AI deck is up to 40 cards,
+// so bulk inserts must be chunked. 10 rows = 80 parameters.
+const FLASHCARD_INSERT_CHUNK = 10;
+
+// Same cap, same math for the recomputeGaps bulk upsert: one gap row binds 8
+// (id, user_id, course_id, topic, accuracy_pct, severity, status,
+// last_seen_at) and one course can produce many topics per recompute.
+const GAP_UPSERT_CHUNK = 10;
+
+function startOfWeek(): Date {
+  return startOfLocalWeek(new Date());
+}
+
+/** Local-time ISO day (YYYY-MM-DD) for a Date. */
+function localDayIso(date: Date): string {
+  return dayIsoOf(date.toISOString());
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function isWellShapedTutorTurn(turn: unknown): boolean {
+  if (typeof turn !== "object" || turn === null) return false;
+  const { role, content, at } = turn as Record<string, unknown>;
+  return (
+    (role === "user" || role === "assistant") &&
+    typeof content === "string" &&
+    content.length > 0 &&
+    content.length <= 8000 &&
+    typeof at === "string"
+  );
+}
+
+/**
+ * The 0005 tutor_messages_shape_ok CHECK could not port to SQLite (a SQLite
+ * CHECK cannot contain a subquery — see cloudflare/d1/schema.sql), so the
+ * write path enforces the same boundaries before every messages write: an
+ * array of at most 400 turns, each with a user/assistant role, non-empty
+ * content up to 8000 chars and a string `at` timestamp. The zod caps at the
+ * action layer remain the first line of defense.
+ */
+function assertTutorMessagesShape(messages: TutorConversationTurn[]): void {
+  if (messages.length > 400) {
+    throw new Error("Tutor conversation exceeds the 400-turn cap");
+  }
+  if (!messages.every(isWellShapedTutorTurn)) {
+    throw new Error("Invalid tutor message turn");
+  }
+}
+
+/** The session identity the D1 provider scopes every statement with. */
+export interface D1SessionUser {
+  userId: string;
+  /**
+   * handle_new_user equivalent, resolved from the auth session; null keeps
+   * the '' default. The resolver must port the trigger's fallback chain
+   * (full_name -> name -> email-prefix -> 'student', 0001_init.sql:43-51);
+   * the provider itself never reads auth metadata.
+   */
+  displayName: string | null;
+}
+
+export interface D1DataProviderDeps {
+  client: D1Client;
+  resolveUser: () => Promise<D1SessionUser>;
+  /**
+   * Uploads the material file to the R2 bucket while its row lives in D1.
+   * Defaults to the real bucket; tests inject a stub.
+   */
+  uploadMaterialFile?: (
+    storagePath: string,
+    fileBytes: Uint8Array,
+    contentType: string,
+  ) => Promise<void>;
+  /**
+   * Signs a short-lived GET URL for a stored object (phase 9c: the library
+   * read path — preview iframe + downloads). Defaults to the real bucket;
+   * tests inject a stub.
+   */
+  createPresignedGetUrl?: (request: {
+    storagePath: string;
+    mode: "inline" | "attachment";
+    filename: string;
+    expiresInSeconds: number;
+  }) => Promise<string>;
+  /** Library clock (wallet period keys, grant timestamps); real clock by default. */
+  now?: () => Date;
+}
+
+/** Real R2 upload for the default wiring (phase 8 Task 5): the material file
+ * goes to the R2 bucket over the S3-compatible SigV4 API — the D1 row never
+ * holds bytes and no Supabase client is involved anymore. The R2 env is only
+ * read here (not at boot), so a deploy without the R2 vars keeps serving
+ * reads and fails loudly at the upload instead. */
+export async function defaultUploadMaterialFile(
+  storagePath: string,
+  fileBytes: Uint8Array,
+  contentType: string,
+): Promise<void> {
+  const env = r2Env();
+  if (!env) {
+    throw new Error(
+      "R2 storage is not configured: set CLOUDFLARE_R2_BUCKET, CLOUDFLARE_R2_ACCESS_KEY_ID and CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+    );
+  }
+  await new R2Client(env).put(storagePath, fileBytes, contentType);
+}
+
+/** Real R2 presign for the default wiring (phase 9c read path): same env
+ * contract as the upload — the failure surfaces at the first read/download,
+ * not at boot. */
+export async function defaultPresignedGetUrl(request: {
+  storagePath: string;
+  mode: "inline" | "attachment";
+  filename: string;
+  expiresInSeconds: number;
+}): Promise<string> {
+  const env = r2Env();
+  if (!env) {
+    throw new Error(
+      "R2 storage is not configured: set CLOUDFLARE_R2_BUCKET, CLOUDFLARE_R2_ACCESS_KEY_ID and CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+    );
+  }
+  return new R2Client(env).presignedGetUrl(request.storagePath, request);
+}
+
+/** The full DataProvider surface (all 46 methods);
+ * the factory hands this to the app as the real backend. */
+type ImplementedMethods = Pick<
+  DataProvider,
+  | "getProfile"
+  | "getCourses"
+  | "getCourse"
+  | "getMaterials"
+  | "getMaterialAnalysisInput"
+  | "getMaterialAnalyses"
+  | "upsertAnalysis"
+  | "updateMaterialStatus"
+  | "getAchievements"
+  | "getDashboard"
+  | "createCourse"
+  | "createMaterial"
+  | "getLesson"
+  | "getLessonForMaterial"
+  | "createLesson"
+  | "updateLesson"
+  | "getDueFlashcards"
+  | "getLessonFlashcards"
+  | "createFlashcards"
+  | "updateFlashcard"
+  | "deleteFlashcard"
+  | "deleteAiFlashcardsByLesson"
+  | "getQuiz"
+  | "getQuizForLesson"
+  | "createQuiz"
+  | "updateQuiz"
+  | "insertQuizAttempt"
+  | "recomputeGaps"
+  | "getKnowledgeGaps"
+  | "getGap"
+  | "setGapStatus"
+  | "getReviewSuggestions"
+  | "rateFlashcard"
+  | "recordStudySession"
+  | "awardXp"
+  | "getTasks"
+  | "setTaskStatus"
+  | "getStudyPlan"
+  | "setPlanEntryStatus"
+  | "getProgress"
+  | "getTutorConversations"
+  | "createTutorConversation"
+  | "appendTutorTurn"
+  | "renameTutorConversation"
+  | "setTutorConversationArchived"
+  | "deleteTutorConversation"
+  | "getLibraryCatalog"
+  | "getLibraryDocuments"
+  | "getLibraryDocument"
+  | "downloadLibraryDocument"
+  | "reportLibraryDocument"
+  | "findLibraryDocumentByHash"
+  | "createLibraryDocument"
+>;
+
+export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMethods {
+  const uploadMaterialFile =
+    deps.uploadMaterialFile ?? defaultUploadMaterialFile;
+  const createPresignedGetUrl =
+    deps.createPresignedGetUrl ?? defaultPresignedGetUrl;
+  const now = deps.now ?? (() => new Date());
+
+  // One resolution per provider instance (actions construct per request,
+  // matching the supabase provider's per-call getUser); never caller input.
+  let userPromise: Promise<D1SessionUser> | null = null;
+  function user(): Promise<D1SessionUser> {
+    userPromise ??= deps.resolveUser();
+    return userPromise;
+  }
+
+  async function one<T>(sql: string, params: unknown[]): Promise<T | null> {
+    const result = await deps.client.query<T>(sql, params);
+    return result[0] ?? null;
+  }
+
+  async function all<T>(sql: string, params: unknown[]): Promise<T[]> {
+    return deps.client.query<T>(sql, params);
+  }
+
+  /** Total and this-week XP, both summed from the append-only ledger — never
+   * read from the profiles cache columns. */
+  async function xpTotals(userId: string): Promise<{ total: number; thisWeek: number }> {
+    const ledger = await all<{ amount: number; awarded_at: string }>(
+      "select amount, awarded_at from xp_ledger where user_id = ?",
+      [userId],
+    );
+    const weekStart = startOfWeek().getTime();
+    let total = 0;
+    let thisWeek = 0;
+    for (const row of ledger) {
+      total += row.amount;
+      if (new Date(row.awarded_at).getTime() >= weekStart) thisWeek += row.amount;
+    }
+    return { total, thisWeek };
+  }
+
+  /** Streak and last active day derived from the recorded session days; the
+   * profiles cache columns are written on award but never the displayed value. */
+  async function deriveProfileActivity(
+    userId: string,
+  ): Promise<{ xp: number; xpThisWeek: number; streakCurrent: number; streakLongest: number; lastActiveDate: string }> {
+    const [totals, sessions] = await Promise.all([
+      xpTotals(userId),
+      all<{ started_at: string }>(
+        "select started_at from study_sessions where user_id = ?",
+        [userId],
+      ),
+    ]);
+    const days = [
+      ...new Set(sessions.map((r) => localDayIso(new Date(r.started_at)))),
+    ].sort();
+    const streak = streakFromSessionDays(days, localDayIso(new Date()));
+    return {
+      xp: totals.total,
+      xpThisWeek: totals.thisWeek,
+      streakCurrent: streak.current,
+      streakLongest: streak.longest,
+      lastActiveDate: days.length > 0 ? days[days.length - 1] : "",
+    };
+  }
+
+  /** Ports the supabase refreshProfileCache: recomputes the profiles cache
+   * columns from their append-only sources after an award. The cache is never
+   * the displayed value (reads sum the ledger again); a profile row that has
+   * not been bootstrapped yet just makes this a harmless no-op update. */
+  async function refreshProfileCache(userId: string): Promise<void> {
+    const [totals, sessions] = await Promise.all([
+      xpTotals(userId),
+      all<{ started_at: string }>(
+        "select started_at from study_sessions where user_id = ?",
+        [userId],
+      ),
+    ]);
+    const days = [
+      ...new Set(sessions.map((r) => localDayIso(new Date(r.started_at)))),
+    ].sort();
+    const streak = streakFromSessionDays(days, localDayIso(new Date()));
+    await deps.client.query(
+      "update profiles set xp = ?, streak_current = ?, streak_longest = ?, last_active_date = ? where id = ?",
+      [totals.total, streak.current, streak.longest, localDayIso(new Date()), userId],
+    );
+  }
+
+  /** Weekly hours, Sunday-first, summed from study_sessions. */
+  function weeklyHoursFrom(
+    sessions: { minutes: number; started_at: string }[],
+  ): DayHours[] {
+    const weekStart = startOfWeek();
+    return WEEKDAY_LABELS.map((label, i) => {
+      const day = new Date(weekStart);
+      day.setDate(day.getDate() + i);
+      const key = localDayIso(day);
+      const minutes = sessions
+        .filter((s) => localDayIso(new Date(s.started_at)) === key)
+        .reduce((sum, s) => sum + s.minutes, 0);
+      return { date: key, label, hours: round1(minutes / 60) };
+    });
+  }
+
+  /**
+   * flashcardCount + quizId extras shared by the two lesson reads. The quiz
+   * pick is "earliest wins" (order/limit), a deliberate boundary difference
+   * from the supabase side's maybeSingle() (which would error on >1 quiz per
+   * lesson): the app keeps one quiz per lesson, and this choice is
+   * self-consistent with getQuizForLesson.
+   */
+  async function lessonExtras(
+    userId: string,
+    lessonId: string,
+  ): Promise<{ flashcardCount: number; quizId?: string }> {
+    const [cards, quiz] = await Promise.all([
+      all<{ n: number }>(
+        "select count(*) as n from flashcards where user_id = ? and lesson_id = ?",
+        [userId, lessonId],
+      ),
+      one<{ id: string }>(
+        "select id from quizzes where user_id = ? and lesson_id = ? order by created_at limit 1",
+        [userId, lessonId],
+      ),
+    ]);
+    return { flashcardCount: cards[0]?.n ?? 0, quizId: quiz?.id };
+  }
+
+  // ---- download-credits wallet (phase 9c): both sides append-only ----
+
+  /** balance = SUM(download_grants.amount) - COUNT(library_downloads), derived
+   * from the append-only rows — never a mutable column (the xp_ledger taste). */
+  async function downloadBalance(userId: string): Promise<number> {
+    const row = await one<{ balance: number }>(
+      `select (select coalesce(sum(amount), 0) from download_grants where user_id = ?)
+         - (select count(*) from library_downloads where user_id = ?) as balance`,
+      [userId, userId],
+    );
+    return row?.balance ?? 0;
+  }
+
+  /**
+   * The lazy grant pass (plan audit finding 3): walks pendingDownloadGrants
+   * (level-up bundles for every level ≤ current, ascending, then this week's
+   * drip) and inserts each missing one insert-or-ignore while it fits the
+   * headroom. A grant whose amount exceeds the remaining headroom is SKIPPED,
+   * never truncated — its period key stays unclaimed, so the next access
+   * re-issues it in full once downloads free room; the `amount > 0` CHECK is
+   * therefore unviolable by construction and the balance never crosses the
+   * 200 hard cap.
+   */
+  async function ensureDownloadGrants(userId: string, level: number, balanceBefore: number): Promise<void> {
+    const pending = pendingDownloadGrants(level, localDayIso(startOfLocalWeek(now())));
+    if (pending.length === 0) return;
+    const existing = await all<{ kind: string; period_key: string }>(
+      "select kind, period_key from download_grants where user_id = ?",
+      [userId],
+    );
+    const claimed = new Set(existing.map((row) => `${row.kind}:${row.period_key}`));
+    let headroom = Math.max(0, DOWNLOAD_CREDITS_CAP - balanceBefore);
+    for (const grant of pending) {
+      if (claimed.has(`${grant.kind}:${grant.periodKey}`)) continue;
+      if (grant.amount > headroom) continue;
+      const inserted = await one<{ id: string }>(
+        `insert into download_grants (id, user_id, kind, period_key, amount, granted_at)
+         values (?, ?, ?, ?, ?, ?)
+         on conflict (user_id, kind, period_key) do nothing
+         returning id`,
+        [randomUUID(), userId, grant.kind, grant.periodKey, grant.amount, now().toISOString()],
+      );
+      if (inserted) headroom -= grant.amount;
+    }
+  }
+
+  /** The data-only wallet snapshot the rejection carries (i18n templates render it). */
+  async function walletInfo(userId: string, balance: number): Promise<DownloadWalletInfo> {
+    const total = (await xpTotals(userId)).total;
+    const level = levelFromXp(total);
+    return {
+      balance,
+      level,
+      xp: total,
+      xpToNextLevel: level < 10 ? level * XP_PER_LEVEL - total : 0,
+      nextLevelUpAmount: level < 10 ? levelUpBundleFor(level + 1) ?? 0 : 0,
+      weeklyAmount: weeklyDripFor(level),
+    };
+  }
+
+  /** The one library read the provider owns: the published document joined
+   * with its catalog names. Shared content — no user_id scope, `removed`
+   * rows never surface. */
+  async function publishedDocument(
+    id: string,
+  ): Promise<{ card: LibraryDocumentCard; storagePath: string; rawText: string; previewHtml: string | null } | null> {
+    const row = await one<LibraryDocumentDetailRow>(
+      `select d.id, d.school_id, d.subject_id, d.course_code, d.title, d.type,
+              d.word_count, d.downloads_count, d.created_at, d.storage_path,
+              d.raw_text, d.preview_html,
+              s.name as school_name, s.short_name as school_short_name,
+              sub.name as subject_name
+       from library_documents d
+       join schools s on s.id = d.school_id
+       join subjects sub on sub.id = d.subject_id
+       where d.id = ? and d.status = 'published'`,
+      [id],
+    );
+    if (!row) return null;
+    return {
+      card: toLibraryDocumentCard(row),
+      storagePath: row.storage_path,
+      rawText: row.raw_text,
+      previewHtml: row.preview_html ?? null,
+    };
+  }
+
+  /**
+   * The ledger append shared by the awardXp method and the library_upload
+   * award. The double-award guard is the Task-2 unique index
+   * xp_ledger_double_award_guard (user_id, source, description), not an
+   * app-level select-then-insert — deliberately stronger than the supabase
+   * side, which has no such constraint. RETURNING yields a row only when the
+   * insert actually landed, so a duplicate event skips the profile cache
+   * refresh exactly like the supabase early-return does.
+   */
+  async function awardXpInternal(userId: string, source: XpSource, eventKey: string): Promise<void> {
+    const inserted = await one<{ id: string }>(
+      `insert into xp_ledger (id, user_id, amount, source, description, awarded_at)
+       values (?, ?, ?, ?, ?, ?)
+       on conflict (user_id, source, description) do nothing
+       returning id`,
+      [
+        randomUUID(),
+        userId,
+        XP_PER_SOURCE[source],
+        source,
+        eventKey,
+        now().toISOString(),
+      ],
+    );
+    if (!inserted) return;
+    await refreshProfileCache(userId);
+  }
+
+  return {
+    async getProfile() {
+      const { userId, displayName } = await user();
+      // handle_new_user replacement: the Postgres trigger does not exist on
+      // the D1 side, so the first read bootstraps the row (the supabase
+      // provider treats a missing row as a hard fault). OR IGNORE keeps an
+      // existing row — including its display_name — untouched.
+      await deps.client.query(
+        "insert into profiles (id, display_name) values (?, ?) on conflict (id) do nothing",
+        [userId, displayName ?? ""],
+      );
+      const profile = await one<ProfileRow>("select * from profiles where id = ?", [
+        userId,
+      ]);
+      if (!profile) throw new Error(`Profile not found for user ${userId}`);
+      return toProfile(profile, await deriveProfileActivity(userId));
+    },
+
+    async getCourses(): Promise<Course[]> {
+      const { userId } = await user();
+      const data = await all<CourseRow>(
+        "select * from courses where user_id = ? order by created_at",
+        [userId],
+      );
+      return data.map(toCourse);
+    },
+
+    async getCourse(id: string): Promise<CourseDetail> {
+      const { userId } = await user();
+      const courseRow = await one<CourseRow>(
+        "select * from courses where id = ? and user_id = ?",
+        [id, userId],
+      );
+      if (!courseRow) throw new Error(`Course not found: ${id}`);
+
+      const [materialData, lessonData, cardData, quizData, attemptData] =
+        await Promise.all([
+          all<MaterialRow>(
+            "select * from materials where user_id = ? and course_id = ? order by uploaded_at desc",
+            [userId, id],
+          ),
+          all<D1LessonRow>(
+            "select * from lessons where user_id = ? and course_id = ? order by created_at",
+            [userId, id],
+          ),
+          all<{ id: string; lesson_id: string | null; due_at: string }>(
+            "select id, lesson_id, due_at from flashcards where user_id = ? and course_id = ?",
+            [userId, id],
+          ),
+          all<{ id: string; lesson_id: string | null }>(
+            "select id, lesson_id from quizzes where user_id = ? and course_id = ?",
+            [userId, id],
+          ),
+          all<{ score_pct: number }>(
+            "select score_pct from quiz_attempts where user_id = ? and course_id = ?",
+            [userId, id],
+          ),
+        ]);
+
+      const cards = cardData;
+      const quizByLesson = new Map(
+        quizData
+          .filter((q) => q.lesson_id !== null)
+          .map((q) => [q.lesson_id as string, q.id]),
+      );
+      const lessons = lessonData.map((r) =>
+        toD1Lesson(r, {
+          flashcardCount: cards.filter((c) => c.lesson_id === r.id).length,
+          quizId: quizByLesson.get(r.id),
+        }),
+      );
+
+      // No attempts yet → null, matching the mock's "no quiz data" contract.
+      const scores = attemptData.map((a) => a.score_pct);
+      const accuracyPct =
+        scores.length > 0
+          ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)
+          : null;
+
+      return {
+        course: toCourse(courseRow),
+        materials: materialData.map(toMaterial),
+        lessons,
+        accuracyPct,
+        dueCards: cards.filter((c) => new Date(c.due_at) <= new Date()).length,
+      };
+    },
+
+    async getMaterials(courseId?: string): Promise<Material[]> {
+      const { userId } = await user();
+      const data = await all<MaterialRow>(
+        courseId
+          ? "select * from materials where user_id = ? and course_id = ? order by uploaded_at desc"
+          : "select * from materials where user_id = ? order by uploaded_at desc",
+        courseId ? [userId, courseId] : [userId],
+      );
+      return data.map(toMaterial);
+    },
+
+    async getMaterialAnalysisInput(
+      materialId: string,
+    ): Promise<{ courseId: string; name: string; rawText: string | null } | null> {
+      const { userId } = await user();
+      const row = await one<{
+        course_id: string;
+        name: string;
+        raw_text: string | null;
+      }>("select course_id, name, raw_text from materials where id = ? and user_id = ?", [
+        materialId,
+        userId,
+      ]);
+      if (!row) return null;
+      return { courseId: row.course_id, name: row.name, rawText: row.raw_text };
+    },
+
+    async getMaterialAnalyses(courseId?: string): Promise<MaterialAnalysis[]> {
+      const { userId } = await user();
+      if (courseId === undefined) {
+        const rows = await all<D1MaterialAnalysisRow>(
+          "select * from material_analyses where user_id = ? order by generated_at",
+          [userId],
+        );
+        return rows.map(toD1MaterialAnalysis);
+      }
+      // material_analyses carries no course_id: scope through the materials of the course
+      const rows = await all<D1MaterialAnalysisRow>(
+        `select a.* from material_analyses a
+         join materials m on m.id = a.material_id
+         where a.user_id = ? and m.user_id = ? and m.course_id = ?
+         order by a.generated_at`,
+        [userId, userId, courseId],
+      );
+      return rows.map(toD1MaterialAnalysis);
+    },
+
+    async upsertAnalysis(materialId: string, analysis: AnalysisResult): Promise<void> {
+      const { userId } = await user();
+      // One true upsert: the material_id unique index makes "one row per
+      // material" a database guarantee. The DO UPDATE WHERE guard is the RLS
+      // replacement on the update path: a conflicting row belonging to another
+      // user is never rewritten.
+      await deps.client.query(
+        `insert into material_analyses
+           (id, user_id, material_id, summary, topics, key_concepts, keywords, review_questions, generated_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         on conflict (material_id) do update set
+           summary = excluded.summary,
+           topics = excluded.topics,
+           key_concepts = excluded.key_concepts,
+           keywords = excluded.keywords,
+           review_questions = excluded.review_questions,
+           generated_at = excluded.generated_at
+         where material_analyses.user_id = excluded.user_id`,
+        [
+          randomUUID(),
+          userId,
+          materialId,
+          analysis.summary,
+          JSON.stringify(analysis.topics),
+          JSON.stringify(analysis.keyConcepts),
+          JSON.stringify(analysis.keywords),
+          JSON.stringify(analysis.reviewQuestions),
+          new Date().toISOString(),
+        ],
+      );
+    },
+
+    async updateMaterialStatus(
+      materialId: string,
+      status: Material["status"],
+      errorMessage?: string,
+    ): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update materials set status = ?, error_message = ? where id = ? and user_id = ?",
+        [status, errorMessage ?? null, materialId, userId],
+      );
+    },
+
+    async getAchievements() {
+      const { userId } = await user();
+      const [sessions, attempts, ledger] = await Promise.all([
+        all<{ started_at: string; minutes: number }>(
+          "select started_at, minutes from study_sessions where user_id = ?",
+          [userId],
+        ),
+        all<{ completed_at: string }>(
+          "select completed_at from quiz_attempts where user_id = ?",
+          [userId],
+        ),
+        all<{ amount: number; awarded_at: string }>(
+          "select amount, awarded_at from xp_ledger where user_id = ?",
+          [userId],
+        ),
+      ]);
+      return deriveAchievements({
+        sessions: sessions.map((r) => ({
+          startedAt: r.started_at,
+          minutes: r.minutes,
+        })),
+        quizAttempts: attempts.map((r) => ({ completedAt: r.completed_at })),
+        ledger: ledger.map((r) => ({
+          amount: r.amount,
+          awardedAt: r.awarded_at,
+        })),
+      });
+    },
+
+    async getDashboard(): Promise<DashboardData> {
+      const { userId } = await user();
+      const now = new Date();
+      const todayKey = localDayIso(now);
+      const weekStartKey = localDayIso(startOfWeek());
+
+      const [courseData, taskData, planData, cardData, sessionData, attemptData, gapData] =
+        await Promise.all([
+          all<CourseRow>("select * from courses where user_id = ? order by created_at", [userId]),
+          all<TaskRow>("select * from tasks where user_id = ? order by deadline", [userId]),
+          all<StudyPlanEntryRow>(
+            "select * from study_plan_entries where user_id = ? order by date",
+            [userId],
+          ),
+          all<{ id: string; course_id: string; due_at: string }>(
+            "select id, course_id, due_at from flashcards where user_id = ?",
+            [userId],
+          ),
+          all<{ minutes: number; started_at: string }>(
+            "select minutes, started_at from study_sessions where user_id = ? and started_at >= ?",
+            [userId, startOfWeek().toISOString()],
+          ),
+          all<{ score_pct: number }>(
+            "select score_pct from quiz_attempts where user_id = ? order by completed_at desc limit 1",
+            [userId],
+          ),
+          all<KnowledgeGapRow>("select * from knowledge_gaps where user_id = ?", [userId]),
+        ]);
+
+      const courses = courseData.map(toCourse);
+      const tasks = taskData.map(toTask);
+      const studyPlan = planData.map(toPlanEntry);
+      const cards = cardData;
+      const sessions = sessionData;
+      const lastAttempt = attemptData[0];
+      const gaps = gapData.map(toKnowledgeGap);
+
+      const dueByCourse = new Map<string, number>();
+      for (const card of cards) {
+        if (new Date(card.due_at) <= now) {
+          dueByCourse.set(card.course_id, (dueByCourse.get(card.course_id) ?? 0) + 1);
+        }
+      }
+      const courseNames = new Map(courses.map((c) => [c.id, c.name]));
+
+      const deadlines: DeadlineItem[] = [
+        ...tasks
+          .filter((t) => t.status !== "done" && daysUntil(t.deadline) >= 0)
+          .map((t) => ({
+            id: t.id,
+            kind: "task" as const,
+            title: t.title,
+            courseId: t.courseId ?? "",
+            courseName: t.courseId ? (courseNames.get(t.courseId) ?? t.courseId) : "",
+            dueAt: t.deadline,
+            daysLeft: daysUntil(t.deadline),
+          })),
+        ...courses
+          .filter((c) => c.code)
+          .map((c) => ({
+            id: `exam-${c.id}`,
+            kind: "exam" as const,
+            title: c.name,
+            courseId: c.id,
+            courseName: c.name,
+            courseCode: c.code,
+            dueAt: c.examDate,
+            daysLeft: daysUntil(c.examDate),
+          })),
+      ]
+        .sort((a, b) => a.daysLeft - b.daysLeft)
+        .slice(0, 4);
+
+      // p.date is a local-midnight ISO string, whose UTC date part is not the
+      // entry's calendar day — round-trip it back to a local day key before
+      // comparing with weekStartKey/todayKey.
+      const thisWeek = studyPlan.filter((p) => {
+        const dayKey = localDayIso(new Date(p.date));
+        return dayKey >= weekStartKey && dayKey <= todayKey;
+      });
+      const doneMinutes = thisWeek
+        .filter((p) => p.status === "done")
+        .reduce((sum, p) => sum + p.plannedMinutes, 0);
+      const plannedMinutes = thisWeek.reduce((sum, p) => sum + p.plannedMinutes, 0);
+
+      const todayFocus = scoreFocus({
+        now,
+        courses: courses.map((c) => ({
+          id: c.id,
+          name: c.name,
+          code: c.code,
+          examDate: c.examDate || undefined,
+        })),
+        tasks,
+        planEntries: thisWeek,
+        gaps,
+        dueCards: [...dueByCourse].map(([courseId, count]) => ({ courseId, count })),
+        lastAttemptPct: lastAttempt ? Math.round(lastAttempt.score_pct) : null,
+      });
+      const activity = await deriveProfileActivity(userId);
+
+      return {
+        todayFocus,
+        deadlines,
+        weeklyHours: weeklyHoursFrom(sessions),
+        courseProgress: courses.map((c) => {
+          const own = studyPlan.filter((p) => p.courseId === c.id);
+          return {
+            courseId: c.id,
+            name: c.name,
+            color: c.color,
+            percent:
+              own.length > 0
+                ? Math.round((own.filter((p) => p.status === "done").length / own.length) * 100)
+                : 0,
+          };
+        }),
+        completion: {
+          pct: plannedMinutes > 0 ? Math.round((doneMinutes / plannedMinutes) * 100) : 0,
+          doneHours: round1(doneMinutes / 60),
+          plannedHours: round1(plannedMinutes / 60),
+        },
+        streak: {
+          current: activity.streakCurrent,
+          longest: activity.streakLongest,
+        },
+        xp: { total: activity.xp, thisWeek: activity.xpThisWeek },
+      };
+    },
+
+    // ---------- writes ----------
+
+    async createCourse(input: CourseInput) {
+      const { userId } = await user();
+      const row = await one<CourseRow>(
+        `insert into courses (id, user_id, name, color, goal, exam_date, description, created_at)
+         values (?, ?, ?, ?, ?, ?, '', ?)
+         returning *`,
+        [
+          randomUUID(),
+          userId,
+          input.name,
+          input.color,
+          input.goal,
+          input.examDate,
+          new Date().toISOString(),
+        ],
+      );
+      if (!row) throw new Error("createCourse failed");
+      return toCourse(row);
+    },
+
+    async createMaterial(input: MaterialInput) {
+      const { userId } = await user();
+      // Text already extracted upstream; extraction failures land
+      // here as { extractionError } so the row records what went
+      // wrong instead of silently losing the upload.
+      const hasExtractionError = typeof input.extractionError === "string";
+      // 0004 parent-ownership probe (RLS replacement): course_id is
+      // caller-supplied, so the parent course must belong to the session
+      // user before any row is written — for both code paths below.
+      const parent = await one<{ id: string }>(
+        "select id from courses where id = ? and user_id = ?",
+        [input.courseId, userId],
+      );
+      if (!parent) throw new Error(`Parent course not found: ${input.courseId}`);
+
+      if (input.fileBytes && !hasExtractionError) {
+        // Insert first to get an id, then upload the file under it
+        // — a failed upload rolls the row back so no orphan rows.
+        const seed = await one<{ id: string }>(
+          `insert into materials (id, user_id, course_id, name, type, status, error_message, uploaded_at)
+           values (?, ?, ?, ?, ?, 'error', 'Upload failed', ?)
+           returning id`,
+          [
+            randomUUID(),
+            userId,
+            input.courseId,
+            input.name,
+            input.type,
+            new Date().toISOString(),
+          ],
+        );
+        if (!seed) throw new Error("createMaterial failed");
+        const storagePath = `${userId}/${seed.id}.${input.type}`;
+        try {
+          await uploadMaterialFile(
+            storagePath,
+            input.fileBytes,
+            input.contentType ?? "application/octet-stream",
+          );
+        } catch (cause) {
+          await deps.client.query(
+            "delete from materials where id = ? and user_id = ?",
+            [seed.id, userId],
+          );
+          throw cause;
+        }
+        const row = await one<MaterialRow>(
+          `update materials
+           set status = 'pending', error_message = null, storage_path = ?, raw_text = ?, pages = ?, word_count = ?
+           where id = ? and user_id = ?
+           returning *`,
+          [
+            storagePath,
+            input.text ?? null,
+            input.pages ?? null,
+            input.wordCount ?? null,
+            seed.id,
+            userId,
+          ],
+        );
+        if (!row) throw new Error("createMaterial failed");
+        return toMaterial(row);
+      }
+      const row = await one<MaterialRow>(
+        `insert into materials
+           (id, user_id, course_id, name, type, status, storage_path, raw_text, pages, word_count, error_message, uploaded_at)
+         values (?, ?, ?, ?, ?, ?, null, ?, ?, ?, ?, ?)
+         returning *`,
+        [
+          randomUUID(),
+          userId,
+          input.courseId,
+          input.name,
+          input.type,
+          hasExtractionError ? "error" : "pending",
+          input.text ?? null,
+          input.pages ?? null,
+          input.wordCount ?? null,
+          input.extractionError ?? null,
+          new Date().toISOString(),
+        ],
+      );
+      if (!row) throw new Error("createMaterial failed");
+      return toMaterial(row);
+    },
+
+    async getLesson(id: string): Promise<Lesson> {
+      const { userId } = await user();
+      const lessonRow = await one<D1LessonRow>(
+        "select * from lessons where id = ? and user_id = ?",
+        [id, userId],
+      );
+      if (!lessonRow) throw new Error(`Lesson not found: ${id}`);
+      return toD1Lesson(lessonRow, await lessonExtras(userId, id));
+    },
+
+    async getLessonForMaterial(materialId: string): Promise<Lesson | null> {
+      const { userId } = await user();
+      // one lesson per material; earliest wins, matching the supabase read
+      const lessonRow = await one<D1LessonRow>(
+        "select * from lessons where user_id = ? and material_id = ? order by created_at limit 1",
+        [userId, materialId],
+      );
+      if (!lessonRow) return null;
+      return toD1Lesson(lessonRow, await lessonExtras(userId, lessonRow.id));
+    },
+
+    async createLesson(materialId: string, lesson: LessonResult): Promise<Lesson> {
+      const { userId } = await user();
+      // course_id derives from an own-material read (the 0004 note: lessons
+      // need no separate parent probe because the read is user-scoped)
+      const materialRow = await one<{ course_id: string }>(
+        "select course_id from materials where id = ? and user_id = ?",
+        [materialId, userId],
+      );
+      if (!materialRow) throw new Error(`Material not found: ${materialId}`);
+
+      const row = await one<D1LessonRow>(
+        `insert into lessons (id, user_id, course_id, material_id, title, summary, estimated_minutes, sections, source, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?)
+         returning *`,
+        [
+          randomUUID(),
+          userId,
+          materialRow.course_id,
+          materialId,
+          lesson.title,
+          lesson.summary,
+          lesson.estimatedMinutes,
+          JSON.stringify(lesson.sections),
+          new Date().toISOString(),
+        ],
+      );
+      if (!row) throw new Error("createLesson failed");
+      return toD1Lesson(row, { flashcardCount: 0 });
+    },
+
+    async updateLesson(
+      lessonId: string,
+      lesson: LessonResult,
+      source: "ai" | "ai_edited",
+    ): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update lessons set title = ?, summary = ?, estimated_minutes = ?, sections = ?, source = ? where id = ? and user_id = ?",
+        [
+          lesson.title,
+          lesson.summary,
+          lesson.estimatedMinutes,
+          JSON.stringify(lesson.sections),
+          source,
+          lessonId,
+          userId,
+        ],
+      );
+    },
+
+    async getDueFlashcards(courseId?: string): Promise<Flashcard[]> {
+      const { userId } = await user();
+      const now = new Date().toISOString();
+      const data = await all<FlashcardRow>(
+        courseId
+          ? "select * from flashcards where user_id = ? and due_at <= ? and course_id = ? order by due_at"
+          : "select * from flashcards where user_id = ? and due_at <= ? order by due_at",
+        courseId ? [userId, now, courseId] : [userId, now],
+      );
+      return data.map(toFlashcard);
+    },
+
+    async getLessonFlashcards(lessonId: string): Promise<Flashcard[]> {
+      const { userId } = await user();
+      // flashcards has no created_at column; due_at orders upcoming cards first
+      const data = await all<FlashcardRow>(
+        "select * from flashcards where user_id = ? and lesson_id = ? order by due_at",
+        [userId, lessonId],
+      );
+      return data.map(toFlashcard);
+    },
+
+    async createFlashcards(lessonId: string, cards: FlashcardsResult["cards"]): Promise<void> {
+      const { userId } = await user();
+      const lessonRow = await one<{ course_id: string }>(
+        "select course_id from lessons where id = ? and user_id = ?",
+        [lessonId, userId],
+      );
+      if (!lessonRow) throw new Error(`Lesson not found: ${lessonId}`);
+      if (cards.length === 0) return;
+
+      // One multi-row statement per chunk = one REST round trip each. The
+      // Postgres side took the due_at DB default (now()); the D1 schema drops
+      // now() defaults, so the provider writes it — "due immediately" is the
+      // same contract.
+      const now = new Date().toISOString();
+      for (let start = 0; start < cards.length; start += FLASHCARD_INSERT_CHUNK) {
+        const chunk = cards.slice(start, start + FLASHCARD_INSERT_CHUNK);
+        const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, 'ai', ?)").join(", ");
+        const params = chunk.flatMap((card) => [
+          randomUUID(),
+          userId,
+          lessonRow.course_id,
+          lessonId,
+          card.front,
+          card.back,
+          card.topic,
+          now,
+        ]);
+        await deps.client.query(
+          `insert into flashcards (id, user_id, course_id, lesson_id, front, back, topic, source, due_at)
+           values ${values}`,
+          params,
+        );
+      }
+    },
+
+    async updateFlashcard(
+      cardId: string,
+      data: { front: string; back: string; topic: string },
+    ): Promise<void> {
+      const { userId } = await user();
+      // only an unedited AI card flips to ai_edited; a manual card keeps its source
+      const current = await one<{ source: string }>(
+        "select source from flashcards where id = ? and user_id = ?",
+        [cardId, userId],
+      );
+      if (!current) throw new Error(`Flashcard not found: ${cardId}`);
+      const source = current.source === "ai" ? "ai_edited" : current.source;
+      await deps.client.query(
+        "update flashcards set front = ?, back = ?, topic = ?, source = ? where id = ? and user_id = ?",
+        [data.front, data.back, data.topic, source, cardId, userId],
+      );
+    },
+
+    async deleteFlashcard(cardId: string): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query("delete from flashcards where id = ? and user_id = ?", [
+        cardId,
+        userId,
+      ]);
+    },
+
+    async deleteAiFlashcardsByLesson(lessonId: string): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "delete from flashcards where lesson_id = ? and source = 'ai' and user_id = ?",
+        [lessonId, userId],
+      );
+    },
+
+    async getQuiz(id: string): Promise<Quiz> {
+      const { userId } = await user();
+      const data = await one<D1QuizRow>(
+        "select * from quizzes where id = ? and user_id = ?",
+        [id, userId],
+      );
+      if (!data) throw new Error(`Quiz not found: ${id}`);
+      return toD1Quiz(data);
+    },
+
+    async getQuizForLesson(lessonId: string): Promise<Quiz | null> {
+      const { userId } = await user();
+      const data = await one<D1QuizRow>(
+        "select * from quizzes where user_id = ? and lesson_id = ? order by created_at limit 1",
+        [userId, lessonId],
+      );
+      return data ? toD1Quiz(data) : null;
+    },
+
+    async createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz> {
+      const { userId } = await user();
+      const lessonRow = await one<{ course_id: string }>(
+        "select course_id from lessons where id = ? and user_id = ?",
+        [lessonId, userId],
+      );
+      if (!lessonRow) throw new Error(`Lesson not found: ${lessonId}`);
+
+      const row = await one<D1QuizRow>(
+        `insert into quizzes (id, user_id, course_id, lesson_id, title, questions, source, created_at)
+         values (?, ?, ?, ?, ?, ?, 'ai', ?)
+         returning *`,
+        [
+          randomUUID(),
+          userId,
+          lessonRow.course_id,
+          lessonId,
+          quiz.title,
+          JSON.stringify(quiz.questions.map((question) => ({ ...question, id: randomUUID() }))),
+          new Date().toISOString(),
+        ],
+      );
+      if (!row) throw new Error("createQuiz failed");
+      return toD1Quiz(row);
+    },
+
+    async updateQuiz(
+      quizId: string,
+      questions: Quiz["questions"],
+      source: "ai" | "ai_edited",
+    ): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update quizzes set questions = ?, source = ? where id = ? and user_id = ?",
+        [JSON.stringify(questions), source, quizId, userId],
+      );
+    },
+
+    async insertQuizAttempt(input: {
+      quizId: string;
+      courseId: string;
+      scorePct: number;
+      correctCount: number;
+      totalCount: number;
+      perQuestion: QuizAttempt["perQuestion"];
+    }): Promise<QuizAttempt> {
+      const { userId } = await user();
+      const row = await one<D1QuizAttemptRow>(
+        `insert into quiz_attempts (id, user_id, quiz_id, course_id, score_pct, correct_count, total_count, per_question, completed_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         returning *`,
+        [
+          randomUUID(),
+          userId,
+          input.quizId,
+          input.courseId,
+          input.scorePct,
+          input.correctCount,
+          input.totalCount,
+          JSON.stringify(input.perQuestion),
+          new Date().toISOString(),
+        ],
+      );
+      if (!row) throw new Error("insertQuizAttempt failed");
+      return toD1QuizAttempt(row);
+    },
+
+    async recomputeGaps(courseId: string): Promise<void> {
+      const { userId } = await user();
+      const [attemptData, gapData] = await Promise.all([
+        all<D1QuizAttemptRow>(
+          "select * from quiz_attempts where user_id = ? and course_id = ?",
+          [userId, courseId],
+        ),
+        all<KnowledgeGapRow>(
+          "select * from knowledge_gaps where user_id = ? and course_id = ?",
+          [userId, courseId],
+        ),
+      ]);
+      const candidates = deriveGaps(attemptData.map(toD1QuizAttempt), {
+        existing: gapData.map(toKnowledgeGap),
+      });
+      if (candidates.length === 0) return;
+      // Multi-row upserts keyed on the (user_id, course_id, topic) unique
+      // index — the auto-close/reopen decision lives in deriveGaps; this only
+      // persists what it returns. Chunked like createFlashcards: 8 bound
+      // params per row puts 13+ topics past D1's 100-parameter cap in one
+      // statement, which silently stopped that user's gap recompute.
+      for (let start = 0; start < candidates.length; start += GAP_UPSERT_CHUNK) {
+        const chunk = candidates.slice(start, start + GAP_UPSERT_CHUNK);
+        const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+        const params = chunk.flatMap((candidate) => [
+          randomUUID(),
+          userId,
+          candidate.courseId,
+          candidate.topic,
+          candidate.accuracyPct,
+          candidate.severity,
+          candidate.status,
+          candidate.lastSeenAt,
+        ]);
+        await deps.client.query(
+          `insert into knowledge_gaps (id, user_id, course_id, topic, accuracy_pct, severity, status, last_seen_at)
+           values ${values}
+           on conflict (user_id, course_id, topic) do update set
+             accuracy_pct = excluded.accuracy_pct,
+             severity = excluded.severity,
+             status = excluded.status,
+             last_seen_at = excluded.last_seen_at`,
+          params,
+        );
+      }
+    },
+
+    async getKnowledgeGaps(courseId?: string): Promise<KnowledgeGap[]> {
+      const { userId } = await user();
+      const data = await all<KnowledgeGapRow>(
+        courseId
+          ? "select * from knowledge_gaps where user_id = ? and course_id = ? order by accuracy_pct"
+          : "select * from knowledge_gaps where user_id = ? order by accuracy_pct",
+        courseId ? [userId, courseId] : [userId],
+      );
+      return data.map(toKnowledgeGap);
+    },
+
+    async getGap(gapId: string): Promise<KnowledgeGap | null> {
+      const { userId } = await user();
+      const gapRow = await one<KnowledgeGapRow>(
+        "select * from knowledge_gaps where id = ? and user_id = ?",
+        [gapId, userId],
+      );
+      return gapRow ? toKnowledgeGap(gapRow) : null;
+    },
+
+    async setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update knowledge_gaps set status = ? where id = ? and user_id = ?",
+        [status, gapId, userId],
+      );
+    },
+
+    async recordStudySession(input: {
+      kind: SessionKind;
+      elapsedMs: number;
+      courseId?: string;
+    }): Promise<StudySession> {
+      const { userId } = await user();
+      const minutes = minutesFromElapsed(input.elapsedMs);
+      const startedAt = new Date(Date.now() - minutes * 60_000).toISOString();
+      // 0004 parent-ownership probe (RLS replacement) — course_id is
+      // caller-supplied; null passes wherever the column is nullable.
+      if (input.courseId) {
+        const parent = await one<{ id: string }>(
+          "select id from courses where id = ? and user_id = ?",
+          [input.courseId, userId],
+        );
+        if (!parent) throw new Error(`Parent course not found: ${input.courseId}`);
+      }
+      const row = await one<StudySessionRow>(
+        `insert into study_sessions (id, user_id, course_id, kind, started_at, minutes)
+         values (?, ?, ?, ?, ?, ?)
+         returning *`,
+        [randomUUID(), userId, input.courseId ?? null, input.kind, startedAt, minutes],
+      );
+      if (!row) throw new Error("recordStudySession failed");
+      return toStudySession(row);
+    },
+
+    async awardXp(input: { source: XpSource; eventKey: string }): Promise<void> {
+      const { userId } = await user();
+      await awardXpInternal(userId, input.source, input.eventKey);
+    },
+
+    async getReviewSuggestions(): Promise<ReviewSuggestion[]> {
+      const { userId } = await user();
+      const now = Date.now();
+
+      const [gapData, cardData, quizData, attemptData, courseData] = await Promise.all([
+        all<KnowledgeGapRow>(
+          "select * from knowledge_gaps where user_id = ? and status = 'open'",
+          [userId],
+        ),
+        all<{ course_id: string; due_at: string }>(
+          "select course_id, due_at from flashcards where user_id = ?",
+          [userId],
+        ),
+        all<{ id: string; title: string; course_id: string }>(
+          "select id, title, course_id from quizzes where user_id = ?",
+          [userId],
+        ),
+        all<{ quiz_id: string; score_pct: number; completed_at: string }>(
+          "select quiz_id, score_pct, completed_at from quiz_attempts where user_id = ?",
+          [userId],
+        ),
+        all<{ id: string; name: string }>("select id, name from courses where user_id = ?", [
+          userId,
+        ]),
+      ]);
+
+      const gaps = gapData.map(toKnowledgeGap);
+      const cards = cardData;
+      const quizzes = quizData;
+      const attempts = attemptData;
+      const courseNames = new Map(courseData.map((c) => [c.id, c.name]));
+      const courseOf = (courseId: string) => courseNames.get(courseId) ?? courseId;
+
+      const suggestions: ReviewSuggestion[] = [];
+
+      // Worst open gap: highest severity, then lowest accuracy.
+      const [topGap] = [...gaps].sort(
+        (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.accuracyPct - b.accuracyPct,
+      );
+      if (topGap) {
+        suggestions.push({
+          id: topGap.id,
+          kind: "gap",
+          values: {
+            topic: topGap.topic,
+            pct: Math.round(topGap.accuracyPct),
+            severity: topGap.severity,
+            course: courseOf(topGap.courseId),
+          },
+          href: `/review/flashcards?course=${topGap.courseId}&topic=${encodeURIComponent(topGap.topic)}`,
+        });
+      }
+
+      // The course with the most cards actually due.
+      const dueCards = cards.filter((c) => new Date(c.due_at) <= new Date(now));
+      if (dueCards.length > 0) {
+        const dueByCourse = new Map<string, number>();
+        for (const card of dueCards) {
+          dueByCourse.set(card.course_id, (dueByCourse.get(card.course_id) ?? 0) + 1);
+        }
+        const [courseId, count] = [...dueByCourse.entries()].sort((a, b) => b[1] - a[1])[0];
+        suggestions.push({
+          id: `due-${courseId}`,
+          kind: "due_cards",
+          values: { count, course: courseOf(courseId) },
+          href: "/review/flashcards",
+        });
+      }
+
+      // Latest attempt per quiz drives both quiz-based suggestions.
+      const latestByQuiz = new Map<string, { score_pct: number; completed_at: string }>();
+      for (const attempt of attempts) {
+        const current = latestByQuiz.get(attempt.quiz_id);
+        if (!current || new Date(attempt.completed_at) > new Date(current.completed_at)) {
+          latestByQuiz.set(attempt.quiz_id, attempt);
+        }
+      }
+      const quizOf = (quizId: string) => quizzes.find((q) => q.id === quizId);
+
+      // Weak recent quiz: latest attempt scored below the gap threshold.
+      const weak = [...latestByQuiz.entries()]
+        .filter(([, attempt]) => attempt.score_pct < GAP_ACCURACY_THRESHOLD)
+        .sort((a, b) => new Date(b[1].completed_at).getTime() - new Date(a[1].completed_at).getTime())[0];
+      if (weak && quizOf(weak[0])) {
+        const quiz = quizOf(weak[0])!;
+        suggestions.push({
+          id: `retake-${quiz.id}`,
+          kind: "retake_quiz",
+          values: { quizTitle: quiz.title, pct: Math.round(weak[1].score_pct), course: courseOf(quiz.course_id) },
+          href: `/quiz/${quiz.id}`,
+        });
+      }
+
+      // Stale content: a quiz whose latest attempt is at least a week old
+      // (skipping one already suggested above).
+      const STALE_AFTER_DAYS = 7;
+      const stale = [...latestByQuiz.entries()]
+        .filter(
+          ([quizId, attempt]) =>
+            quizId !== weak?.[0] &&
+            now - new Date(attempt.completed_at).getTime() >= STALE_AFTER_DAYS * 86_400_000,
+        )
+        .sort((a, b) => new Date(a[1].completed_at).getTime() - new Date(b[1].completed_at).getTime())[0];
+      if (stale && quizOf(stale[0])) {
+        const quiz = quizOf(stale[0])!;
+        suggestions.push({
+          id: `stale-${quiz.id}`,
+          kind: "stale",
+          values: {
+            quizTitle: quiz.title,
+            count: Math.floor((now - new Date(stale[1].completed_at).getTime()) / 86_400_000),
+            course: courseOf(quiz.course_id),
+          },
+          href: `/quiz/${quiz.id}`,
+        });
+      }
+
+      return suggestions;
+    },
+
+    async getTasks(): Promise<Task[]> {
+      const { userId } = await user();
+      const data = await all<TaskRow>("select * from tasks where user_id = ? order by deadline", [
+        userId,
+      ]);
+      return data.map(toTask);
+    },
+
+    async getStudyPlan(): Promise<StudyPlanEntry[]> {
+      const { userId } = await user();
+      const data = await all<StudyPlanEntryRow>(
+        "select * from study_plan_entries where user_id = ? order by date",
+        [userId],
+      );
+      return data.map(toPlanEntry);
+    },
+
+    async getProgress(): Promise<ProgressData> {
+      const { userId } = await user();
+
+      const [sessionData, attemptData, gapData, courseData, lessonSessionData] = await Promise.all([
+        all<StudySessionRow>(
+          "select * from study_sessions where user_id = ? and started_at >= ? order by started_at desc",
+          [userId, startOfWeek().toISOString()],
+        ),
+        all<{ course_id: string; score_pct: number; completed_at: string }>(
+          "select course_id, score_pct, completed_at from quiz_attempts where user_id = ? order by completed_at desc",
+          [userId],
+        ),
+        all<KnowledgeGapRow>(
+          "select * from knowledge_gaps where user_id = ? order by accuracy_pct",
+          [userId],
+        ),
+        all<{ id: string; name: string; color: string }>(
+          "select id, name, color from courses where user_id = ?",
+          [userId],
+        ),
+        // All-time lesson reads, not week-windowed (the "lessons completed" stat).
+        all<{ id: string }>(
+          "select id from study_sessions where user_id = ? and kind = 'lesson'",
+          [userId],
+        ),
+      ]);
+
+      const sessions = sessionData.map(toStudySession);
+      const attempts = attemptData;
+      const gaps = gapData.map(toKnowledgeGap);
+      const courses = courseData;
+      const lessonsCompleted = lessonSessionData.length;
+
+      const totalMinutes = sessions.reduce((sum, s) => sum + s.minutes, 0);
+      const accuracyPct =
+        attempts.length > 0
+          ? Math.round(attempts.reduce((sum, a) => sum + a.score_pct, 0) / attempts.length)
+          : 0;
+
+      return {
+        totals: {
+          hoursThisWeek: round1(totalMinutes / 60),
+          lessonsCompleted,
+          sessionsThisWeek: sessions.length,
+          accuracyPct,
+          // Nothing writes review logs yet — rateFlashcard only moves SRS state.
+          cardsReviewed: 0,
+          quizzesTaken: attempts.length,
+        },
+        weeklyHours: weeklyHoursFrom(sessionData),
+        accuracyTrend: attempts
+          .slice(0, 6)
+          .reverse()
+          .map((a) => ({
+            label: localDayIso(new Date(a.completed_at)).slice(5),
+            pct: Math.round(a.score_pct),
+          })),
+        courseMastery: courses.map((c) => {
+          const own = attempts.filter((a) => a.course_id === c.id);
+          return {
+            courseId: c.id,
+            name: c.name,
+            color: c.color as Course["color"],
+            percent:
+              own.length > 0
+                ? Math.round(own.reduce((sum, a) => sum + a.score_pct, 0) / own.length)
+                : 0,
+          };
+        }),
+        gaps,
+        recentSessions: sessions.slice(0, 10),
+      };
+    },
+
+    async rateFlashcard(cardId: string, rating: SrsRating): Promise<void> {
+      const { userId } = await user();
+      const card = await one<
+        Pick<FlashcardRow, "ease" | "interval_days" | "due_at" | "reps" | "lapses">
+      >(
+        "select ease, interval_days, due_at, reps, lapses from flashcards where id = ? and user_id = ?",
+        [cardId, userId],
+      );
+      if (!card) throw new Error(`Flashcard not found: ${cardId}`);
+
+      const next = applyRating(
+        {
+          ease: card.ease,
+          intervalDays: card.interval_days,
+          dueAt: card.due_at,
+          reps: card.reps,
+          lapses: card.lapses,
+        },
+        rating,
+      );
+
+      await deps.client.query(
+        "update flashcards set ease = ?, interval_days = ?, due_at = ?, reps = ?, lapses = ? where id = ? and user_id = ?",
+        [next.ease, next.intervalDays, next.dueAt, next.reps, next.lapses, cardId, userId],
+      );
+    },
+
+    async setTaskStatus(taskId: string, status: Task["status"]): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query("update tasks set status = ? where id = ? and user_id = ?", [
+        status,
+        taskId,
+        userId,
+      ]);
+    },
+
+    async setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update study_plan_entries set status = ? where id = ? and user_id = ?",
+        [status, entryId, userId],
+      );
+    },
+
+    // ---------- tutor conversations (Phase 7) ----------
+
+    async getTutorConversations(): Promise<TutorConversationList> {
+      const { userId } = await user();
+      const data = await all<TutorConversationRow>(
+        "select * from tutor_conversations where user_id = ? order by updated_at desc",
+        [userId],
+      );
+      const conversations = data.map(toTutorConversation);
+      return {
+        active: conversations.filter((c) => c.archivedAt === null),
+        archived: conversations.filter((c) => c.archivedAt !== null),
+      };
+    },
+
+    async createTutorConversation(input: {
+      courseId: string | null;
+      title: string;
+      messages: TutorConversationTurn[];
+    }): Promise<TutorConversation> {
+      const { userId } = await user();
+      // The 0005 messages-shape CHECK is provider code here (see
+      // assertTutorMessagesShape); the 1..200 title cap stayed in the schema.
+      assertTutorMessagesShape(input.messages);
+      // 0004/0005 parent-ownership probe (RLS replacement) — course_id is
+      // caller-supplied; null passes wherever the column is nullable.
+      if (input.courseId) {
+        const parent = await one<{ id: string }>(
+          "select id from courses where id = ? and user_id = ?",
+          [input.courseId, userId],
+        );
+        if (!parent) throw new Error(`Parent course not found: ${input.courseId}`);
+      }
+      // Sliding-window cap: making room for the new conversation prunes the
+      // OLDEST ACTIVE rows; archived ones are exempt (that is the whole
+      // point of archiving). Single-user pilot scale — no transaction needed.
+      const activeRows = await all<{ id: string }>(
+        "select id from tutor_conversations where user_id = ? and archived_at is null order by updated_at asc",
+        [userId],
+      );
+      const overflow = activeRows.length + 1 - TUTOR_CONVERSATION_CAP;
+      if (overflow > 0) {
+        const doomed = activeRows.slice(0, overflow).map((r) => r.id);
+        await deps.client.query(
+          `delete from tutor_conversations where user_id = ? and id in (${doomed
+            .map(() => "?")
+            .join(", ")})`,
+          [userId, ...doomed],
+        );
+      }
+      // The D1 schema drops now() defaults, so both timestamps are written
+      // here (the supabase insert leaned on the DB defaults).
+      const now = new Date().toISOString();
+      const row = await one<D1TutorConversationRow>(
+        `insert into tutor_conversations (id, user_id, course_id, title, messages, created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, ?)
+         returning *`,
+        [
+          randomUUID(),
+          userId,
+          input.courseId ?? null,
+          input.title,
+          JSON.stringify(input.messages),
+          now,
+          now,
+        ],
+      );
+      if (!row) throw new Error("createTutorConversation failed");
+      return toD1TutorConversation(row);
+    },
+
+    async appendTutorTurn(
+      conversationId: string,
+      turns: TutorConversationTurn[],
+    ): Promise<TutorConversation> {
+      const { userId } = await user();
+      // Read-modify-write: the shape check must see the MERGED messages, the
+      // same value the Postgres CHECK validated on update.
+      const current = await one<D1TutorConversationRow>(
+        "select * from tutor_conversations where id = ? and user_id = ?",
+        [conversationId, userId],
+      );
+      if (!current) throw new Error(`Tutor conversation not found: ${conversationId}`);
+      const merged = [...toD1TutorConversation(current).messages, ...turns];
+      assertTutorMessagesShape(merged);
+      // Parity (task 6 audit note): the 10-active cap is enforced only at
+      // create — unarchiving may push the active count past the cap, exactly
+      // like the supabase provider.
+      const row = await one<D1TutorConversationRow>(
+        `update tutor_conversations
+         set messages = ?, archived_at = null, updated_at = ?
+         where id = ? and user_id = ?
+         returning *`,
+        [JSON.stringify(merged), new Date().toISOString(), conversationId, userId],
+      );
+      if (!row) throw new Error("appendTutorTurn failed");
+      return toD1TutorConversation(row);
+    },
+
+    async renameTutorConversation(conversationId: string, title: string): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update tutor_conversations set title = ?, updated_at = ? where id = ? and user_id = ?",
+        [title, new Date().toISOString(), conversationId, userId],
+      );
+    },
+
+    async setTutorConversationArchived(
+      conversationId: string,
+      archived: boolean,
+    ): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "update tutor_conversations set archived_at = ?, updated_at = ? where id = ? and user_id = ?",
+        [archived ? new Date().toISOString() : null, new Date().toISOString(), conversationId, userId],
+      );
+    },
+
+    async deleteTutorConversation(conversationId: string): Promise<void> {
+      const { userId } = await user();
+      await deps.client.query(
+        "delete from tutor_conversations where id = ? and user_id = ?",
+        [conversationId, userId],
+      );
+    },
+
+    // ---- shared library (phase 9c): reads are shared content, writes scope by user ----
+
+    async getLibraryCatalog() {
+      await user();
+      const [schoolRows, subjectRows] = await Promise.all([
+        all<SchoolRow>("select id, name, short_name from schools order by name", []),
+        all<SubjectRow>("select id, name from subjects order by name", []),
+      ]);
+      return { schools: schoolRows.map(toSchool), subjects: subjectRows.map(toSubject) };
+    },
+
+    async getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]> {
+      await user();
+      const clauses = ["d.status = 'published'"];
+      const params: unknown[] = [];
+      if (filter?.schoolId) {
+        clauses.push("d.school_id = ?");
+        params.push(filter.schoolId);
+      }
+      if (filter?.subjectId) {
+        clauses.push("d.subject_id = ?");
+        params.push(filter.subjectId);
+      }
+      const rows = await all<LibraryDocumentRow>(
+        `select d.id, d.school_id, d.subject_id, d.course_code, d.title, d.type,
+                d.word_count, d.downloads_count, d.created_at,
+                s.name as school_name, s.short_name as school_short_name,
+                sub.name as subject_name
+         from library_documents d
+         join schools s on s.id = d.school_id
+         join subjects sub on sub.id = d.subject_id
+         where ${clauses.join(" and ")}
+         order by d.created_at desc`,
+        params,
+      );
+      return rows.map(toLibraryDocumentCard);
+    },
+
+    async getLibraryDocument(id: string): Promise<LibraryDocumentDetail> {
+      await user();
+      const doc = await publishedDocument(id);
+      if (!doc) throw new Error(`Library document not found: ${id}`);
+      if (doc.card.type === "txt") {
+        return { ...doc.card, text: doc.rawText };
+      }
+      if (doc.card.type === "docx") {
+        return { ...doc.card, previewHtml: doc.previewHtml ?? undefined };
+      }
+      return {
+        ...doc.card,
+        previewUrl: await createPresignedGetUrl({
+          storagePath: doc.storagePath,
+          mode: "inline",
+          filename: `library-${doc.card.id}.${doc.card.type}`,
+          expiresInSeconds: LIBRARY_PRESIGN_SECONDS,
+        }),
+      };
+    },
+
+    async downloadLibraryDocument(id: string): Promise<LibraryDownloadResult> {
+      const { userId } = await user();
+      const doc = await publishedDocument(id);
+      if (!doc) throw new Error(`Library document not found: ${id}`);
+
+      // Lazy grants first, then the balance gate — a level-1 wallet grants
+      // nothing and always lands here on the friendly rejection.
+      let balance = await downloadBalance(userId);
+      await ensureDownloadGrants(userId, levelFromXp((await xpTotals(userId)).total), balance);
+      balance = await downloadBalance(userId);
+      if (balance < 1) {
+        return { ok: false, reason: "insufficientCredits", wallet: await walletInfo(userId, balance) };
+      }
+
+      // The spend side stays append-only: one row per download, the counter is
+      // the only UPDATE the feature performs.
+      await deps.client.query(
+        "insert into library_downloads (id, user_id, document_id, downloaded_at) values (?, ?, ?, ?)",
+        [randomUUID(), userId, id, now().toISOString()],
+      );
+      await deps.client.query(
+        "update library_documents set downloads_count = downloads_count + 1 where id = ?",
+        [id],
+      );
+      return {
+        ok: true,
+        url: await createPresignedGetUrl({
+          storagePath: doc.storagePath,
+          mode: "attachment",
+          filename: `library-${id}.${doc.card.type}`,
+          expiresInSeconds: LIBRARY_PRESIGN_SECONDS,
+        }),
+      };
+    },
+
+    async reportLibraryDocument(id: string): Promise<void> {
+      const { userId } = await user();
+      const doc = await publishedDocument(id);
+      if (!doc) throw new Error(`Library document not found: ${id}`);
+      // The UNIQUE(document_id, user_id) index makes a repeat report a no-op —
+      // one report per user per document, hiding nothing (pilot scale).
+      await deps.client.query(
+        `insert into document_reports (id, document_id, user_id, created_at)
+         values (?, ?, ?, ?)
+         on conflict (document_id, user_id) do nothing`,
+        [randomUUID(), id, userId, now().toISOString()],
+      );
+    },
+
+    async findLibraryDocumentByHash(fileHash: string): Promise<{ id: string } | null> {
+      await user();
+      // Content-level duplicate lookup: shared table, no user scope — a
+      // re-upload of anyone's bytes is a duplicate.
+      return one<{ id: string }>(
+        "select id from library_documents where file_hash = ? limit 1",
+        [fileHash],
+      );
+    },
+
+    async createLibraryDocument(
+      input: LibraryDocumentUploadInput,
+    ): Promise<{ id: string; xpAwarded: boolean }> {
+      const { userId } = await user();
+      // Catalog parents are caller-supplied; schools/subjects are GLOBAL
+      // catalogs, so the probe is existence (not ownership).
+      const school = await one<{ id: string }>("select id from schools where id = ?", [
+        input.schoolId,
+      ]);
+      if (!school) throw new Error(`School not found: ${input.schoolId}`);
+      const subject = await one<{ id: string }>("select id from subjects where id = ?", [
+        input.subjectId,
+      ]);
+      if (!subject) throw new Error(`Subject not found: ${input.subjectId}`);
+
+      // The id is generated up front so the insert carries its FINAL
+      // storage_path — a "" placeholder would race two concurrent uploads
+      // against the UNIQUE (storage_path) index (the Task 7 audit #1). The
+      // createMaterial rollback semantics stay: a failed upload deletes the
+      // row, so no orphans either way.
+      const documentId = randomUUID();
+      const storagePath = `library/${documentId}.${input.type}`;
+      const inserted = await one<{ id: string }>(
+        `insert into library_documents
+           (id, user_id, school_id, subject_id, course_code, title, type, storage_path, file_hash, raw_text, preview_html, word_count, downloads_count, status, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'published', ?)
+         returning id`,
+        [
+          documentId,
+          userId,
+          input.schoolId,
+          input.subjectId,
+          input.courseCode ?? null,
+          input.title,
+          input.type,
+          storagePath,
+          input.fileHash,
+          input.rawText,
+          input.previewHtml ?? null,
+          input.wordCount,
+          now().toISOString(),
+        ],
+      );
+      if (!inserted) throw new Error("createLibraryDocument failed");
+      try {
+        await uploadMaterialFile(
+          storagePath,
+          input.fileBytes,
+          input.contentType ?? "application/octet-stream",
+        );
+      } catch (cause) {
+        await deps.client.query("delete from library_documents where id = ?", [documentId]);
+        throw cause;
+      }
+
+      // The amended XP rule: +10 for an accepted upload, at most 3 per local
+      // day. The cap counts today's library_documents rows — the row just
+      // inserted is the Nth, so it still earns XP when N <= 3. A skipped award
+      // never blocks the upload itself. dayIso anchors local midnight as a UTC
+      // ISO string, so the string comparison matches rows by LOCAL day.
+      const todaysRows = await all<{ n: number }>(
+        "select count(*) as n from library_documents where user_id = ? and created_at >= ?",
+        [userId, dayIso(localDayIso(now()))],
+      );
+      let xpAwarded = false;
+      if ((todaysRows[0]?.n ?? 0) <= LIBRARY_UPLOAD_DAILY_CAP) {
+        await awardXpInternal(userId, "library_upload", `libup:${documentId}`);
+        xpAwarded = true;
+      }
+      return { id: documentId, xpAwarded };
+    },
+  };
+}

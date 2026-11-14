@@ -4,11 +4,11 @@ import { getTranslations } from "next-intl/server";
 import CourseCard from "@/components/courses/course-card";
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 
 export default async function CoursesPage() {
   const [courses, t] = await Promise.all([
-    getDataProvider().getCourses(),
+    getSessionProvider().getCourses(),
     getTranslations("courses"),
   ]);
 

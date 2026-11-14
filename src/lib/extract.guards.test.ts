@@ -12,12 +12,18 @@ vi.mock("unpdf", () => ({
   extractText: vi.fn(),
 }));
 
+vi.mock("mammoth", () => ({
+  default: { extractRawText: vi.fn() },
+}));
+
+import mammoth from "mammoth";
 import { extractText, getDocumentProxy } from "unpdf";
 
 import { extractMaterialText, withTimeout } from "./extract";
 
 const mockedGetDocumentProxy = vi.mocked(getDocumentProxy);
 const mockedExtractText = vi.mocked(extractText);
+const mockedExtractRawText = vi.mocked(mammoth.extractRawText);
 
 const encoder = new TextEncoder();
 
@@ -31,7 +37,7 @@ describe("withTimeout", () => {
   });
 });
 
-describe("extractMaterialText guards", () => {
+describe("extractMaterialText guards (audit F4)", () => {
   it("rejects a pdf over the page cap before extracting text", async () => {
     mockedGetDocumentProxy.mockResolvedValue({ numPages: 301 } as never);
     mockedExtractText.mockResolvedValue({ text: "x", totalPages: 301 } as never);
@@ -44,6 +50,22 @@ describe("extractMaterialText guards", () => {
     mockedGetDocumentProxy.mockReturnValue(new Promise(() => {}) as never);
 
     await expect(extractMaterialText("pdf", new Uint8Array([1]))).rejects.toThrow(/exceeded/);
+  });
+
+  it("rejects a docx whose parse overruns the timeout (audit run 1: unbudgeted parse)", async () => {
+    mockedExtractRawText.mockReturnValue(new Promise(() => {}));
+
+    await expect(extractMaterialText("docx", new Uint8Array([1]))).rejects.toThrow(
+      /DOCX parse exceeded/,
+    );
+  });
+
+  it("still extracts an ordinary docx under every cap", async () => {
+    mockedExtractRawText.mockResolvedValue({ value: "  nội dung tài liệu  ", messages: [] });
+
+    const result = await extractMaterialText("docx", new Uint8Array([1]));
+
+    expect(result).toEqual({ text: "nội dung tài liệu", pages: 1, wordCount: 4 });
   });
 
   it("rejects extracted text over the character cap", async () => {

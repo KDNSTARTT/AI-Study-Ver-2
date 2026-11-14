@@ -6,7 +6,12 @@ import mammoth from "mammoth";
 
 import type { MaterialType } from "./types";
 
-import { MAX_EXTRACT_CHARS, MAX_MATERIAL_BYTES, MAX_PDF_PAGES, MAX_PARSE_MS } from "./constants";
+import {
+  MAX_EXTRACT_CHARS,
+  MAX_MATERIAL_BYTES,
+  MAX_PDF_PAGES,
+  MAX_PARSE_MS,
+} from "./constants";
 
 export { MAX_MATERIAL_BYTES };
 
@@ -49,7 +54,7 @@ export function materialTypeFromName(name: string): MaterialType | null {
   }
 }
 
-/** Throws when extraction output exceeds the character cap: the
+/** Throws when extraction output exceeds the character cap (audit F4): the
  * caller records the row as a parse failure with its retry UX instead of
  * storing an oversized blob. The action-side slice remains defense in depth. */
 function withCap(extracted: ExtractedText): ExtractedText {
@@ -70,8 +75,13 @@ export async function extractMaterialText(
 ): Promise<ExtractedText> {
   switch (type) {
     case "pdf": {
+      // pdf.js TRANSFERS the ArrayBuffer it is handed to its worker, which
+      // detaches every view over it: after extraction the caller's `bytes`
+      // read as 0 bytes (live smoke 2026-11-01: a stored 0-byte R2 object and
+      // a file_hash of sha256("")). Extraction therefore runs on a COPY; the
+      // caller's bytes stay alive for the hash gate and the R2 upload.
       const pdf = await withTimeout(
-        getDocumentProxy(bytes),
+        getDocumentProxy(bytes.slice()),
         MAX_PARSE_MS,
         `PDF parse exceeded the ${MAX_PARSE_MS}ms budget`,
       );
@@ -88,7 +98,13 @@ export async function extractMaterialText(
       return withCap({ text: merged, pages: totalPages, wordCount: countWords(merged) });
     }
     case "docx": {
-      const { value } = await mammoth.extractRawText({ buffer: Buffer.from(bytes) });
+      // Same parse budget as the PDF stages (audit run 1: a zip-amplified
+      // DOCX drove unbounded memory growth in the shared process).
+      const { value } = await withTimeout(
+        mammoth.extractRawText({ buffer: Buffer.from(bytes) }),
+        MAX_PARSE_MS,
+        `DOCX parse exceeded the ${MAX_PARSE_MS}ms budget`,
+      );
       const merged = value.trim();
       if (!merged) throw new Error("DOCX contains no extractable text");
       return withCap({ text: merged, pages: 1, wordCount: countWords(merged) });
@@ -101,4 +117,34 @@ export async function extractMaterialText(
       return withCap({ text: merged, pages: 1, wordCount: countWords(merged) });
     }
   }
+}
+
+/**
+ * The DOCX preview conversion (phase 9c, the one-extraction rule's second
+ * consumer): mammoth.convertToHtml at upload, stored once in
+ * library_documents.preview_html and rendered server-side on the view page.
+ * The image handler embeds every image inline as a base64 data URI (the
+ * plan's requirement — the preview must survive without the original file);
+ * the HTML cap is enforced by the caller (LIBRARY_PREVIEW_HTML_MAX).
+ *
+ * Audit note (Task 6 #1): the view page renders this HTML with
+ * dangerouslySetInnerHTML, which is only safe because mammoth's writer
+ * ESCAPES document text — raw HTML inside a DOCX never becomes markup.
+ * extract.guards.test.ts pins that property; do not swap the writer.
+ */
+export async function convertDocxToHtml(bytes: Uint8Array): Promise<string> {
+  const { value } = await withTimeout(
+    mammoth.convertToHtml(
+      { buffer: Buffer.from(bytes) },
+      {
+        convertImage: mammoth.images.imgElement(async (image) => {
+          const base64 = await image.read("base64");
+          return { src: `data:${image.contentType};base64,${base64}` };
+        }),
+      },
+    ),
+    MAX_PARSE_MS,
+    `DOCX HTML conversion exceeded the ${MAX_PARSE_MS}ms budget`,
+  );
+  return value;
 }

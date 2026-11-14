@@ -1,4 +1,4 @@
-import type { SessionKind } from "./types";
+import type { SessionKind, XpSource } from "./types";
 
 /**
  * The gamification rule set (pure, no I/O): XP per event, the level curve,
@@ -11,7 +11,7 @@ import type { SessionKind } from "./types";
  * XP awarded for one recorded study session, per session kind (the values the
  * user confirmed on 2026-10-05). Note: "flashcards" has no live writer yet —
  * the flashcard review flow records "review" — and "minigame" activates with
- * Both entries stay in the table so an award can never read undefined.
+ * Task 5; both entries stay in the table so an award can never read undefined.
  */
 export const XP_PER_SESSION_KIND: Record<SessionKind, number> = {
   lesson: 10,
@@ -19,6 +19,18 @@ export const XP_PER_SESSION_KIND: Record<SessionKind, number> = {
   quiz: 20,
   review: 10,
   minigame: 15,
+};
+
+/**
+ * XP per ledger source: the session table plus the phase 9c amendment (the
+ * ONLY XP-principle exception) — an accepted shared-library upload awards
+ * +10, capped at 3 per local day in the provider (plan decision 2026-10-31).
+ * The xp_ledger CHECKs mirror this table; changing one is a product change
+ * that needs a matching schema edit.
+ */
+export const XP_PER_SOURCE: Record<XpSource, number> = {
+  ...XP_PER_SESSION_KIND,
+  library_upload: 10,
 };
 
 /** XP span of one level: level = 1 + floor(xp / 500). */

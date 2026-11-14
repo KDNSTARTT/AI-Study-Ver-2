@@ -1,4 +1,4 @@
-// In-memory sliding-window rate limiter. Single-instance by design:
+// In-memory sliding-window rate limiter (audit F5). Single-instance by design:
 // the app runs as one Node process, so a per-process Map is the whole state.
 // Revisit with a shared store only if the app is ever deployed multi-instance.
 
@@ -22,7 +22,7 @@ export function createRateLimiter(
   const turns = new Map<string, number[]>();
 
   // Drop keys whose turns have fully aged out, trimming stale stamps on the
-  // survivors. Runs on every check: O(entries) per turn is trivial at this scale
+  // survivors. Runs on every check: O(entries) per turn is trivial at pilot
   // scale and keeps the Map bounded to users seen inside the last window.
   function pruneExpired(currentTime: number): void {
     for (const [key, stamps] of turns) {

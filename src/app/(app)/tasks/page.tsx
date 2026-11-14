@@ -4,7 +4,7 @@ import { getTranslations } from "next-intl/server";
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
 import TaskRow from "@/components/tasks/task-row";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 import { daysUntil } from "@/lib/dates";
 import type { Task } from "@/lib/types";
 
@@ -15,7 +15,7 @@ const STATUS_ORDER: Record<Task["status"], number> = {
 };
 
 export default async function TasksPage() {
-  const provider = getDataProvider();
+  const provider = getSessionProvider();
   const [tasks, courses, t] = await Promise.all([
     provider.getTasks(),
     provider.getCourses(),

@@ -7,7 +7,7 @@ import { z } from "zod";
 
 // ---------- material analysis (material_analyses) ----------
 
-// Size caps: generous ceilings above any legitimate AI output —
+// Size caps (audit F3): generous ceilings above any legitimate AI output —
 // the prompts ask for 12-20 cards and 6-8 questions — so a malformed or
 // hostile reply cannot push megabytes of jsonb into the database.
 export const analysisSchema = z.object({
@@ -108,3 +108,18 @@ export const quizSchema = z
   });
 
 export type QuizResult = z.infer<typeof quizSchema>;
+
+// ---------- library upload review (phase 9c) ----------
+
+// The two-layer gate's second layer: a TEXT-LEVEL quality verdict (not a
+// copyright filter). The reason is user-facing content and is always written
+// in Vietnamese (the upload dialog is Vietnamese); the title follows the
+// document's own language.
+export const libraryReviewSchema = z.object({
+  verdict: z.enum(["accept", "reject"]),
+  reason: z.string().min(1).max(1_000),
+  suggestedTitle: z.string().min(1).max(200),
+  suggestedSubject: z.string().min(1).max(200),
+});
+
+export type LibraryReviewResult = z.infer<typeof libraryReviewSchema>;

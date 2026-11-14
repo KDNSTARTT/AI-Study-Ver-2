@@ -17,7 +17,7 @@ const {
   createFlashcards,
   createQuiz,
   chatJSON,
-  isSupabaseConfigured,
+  isD1EnvPresent,
 } = vi.hoisted(() => ({
   setGapStatus: vi.fn(),
   getGap: vi.fn(),
@@ -29,7 +29,7 @@ const {
   createFlashcards: vi.fn(),
   createQuiz: vi.fn(),
   chatJSON: vi.fn(),
-  isSupabaseConfigured: vi.fn(),
+  isD1EnvPresent: vi.fn(),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -49,7 +49,7 @@ vi.mock("@/lib/data-provider", () => ({
 }));
 
 vi.mock("@/lib/ai/chat", () => ({ chatJSON }));
-vi.mock("@/lib/supabase/config", () => ({ isSupabaseConfigured }));
+vi.mock("@/lib/cloudflare/config", () => ({ isD1EnvPresent }));
 
 const GAP = {
   id: "gap-1",
@@ -122,7 +122,7 @@ describe("generateCardsFromGapAction", () => {
     getLessonFlashcards.mockResolvedValue([]);
     createFlashcards.mockResolvedValue(undefined);
     chatJSON.mockResolvedValue({ cards: [{ front: "F?", back: "B.", topic: "khác" }] });
-    isSupabaseConfigured.mockReturnValue(true);
+    isD1EnvPresent.mockReturnValue(true);
   });
 
   it("generates topic-scoped cards into the matched lesson deck", async () => {
@@ -194,7 +194,7 @@ describe("generateCardsFromGapAction", () => {
   });
 
   it("uses canned content in mock mode, still pinned to the gap topic", async () => {
-    isSupabaseConfigured.mockReturnValue(false);
+    isD1EnvPresent.mockReturnValue(false);
 
     const result = await generateCardsFromGapAction("gap-1");
 
@@ -219,7 +219,7 @@ describe("generateQuizFromGapAction", () => {
       title: "Kiểm tra chủ đề",
       questions: [{ type: "mcq", prompt: "P?", options: ["a", "b"], answerIndex: 0, explanation: "e", topic: "khác" }],
     });
-    isSupabaseConfigured.mockReturnValue(true);
+    isD1EnvPresent.mockReturnValue(true);
   });
 
   it("creates a topic-scoped quiz for the matched lesson", async () => {

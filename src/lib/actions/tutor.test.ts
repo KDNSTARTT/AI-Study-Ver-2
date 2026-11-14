@@ -1,31 +1,74 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { sendTutorMessageAction } from "./tutor";
+import { NotSignedInError } from "@/lib/data-provider";
+import {
+  deleteTutorConversationAction,
+  renameTutorConversationAction,
+  sendTutorMessageAction,
+  setTutorConversationArchivedAction,
+} from "./tutor";
 
-const { chatText, getCourse, getMaterials, getMaterialAnalyses, isSupabaseConfigured, limiterCheck } =
-  vi.hoisted(() => ({
-    chatText: vi.fn(),
-    getCourse: vi.fn(),
-    getMaterials: vi.fn(),
-    getMaterialAnalyses: vi.fn(),
-    isSupabaseConfigured: vi.fn(),
-    limiterCheck: vi.fn(),
-  }));
-
-vi.mock("@/lib/ai/chat", () => ({ chatText }));
-vi.mock("@/lib/supabase/config", () => ({ isSupabaseConfigured }));
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServerClient: async () => ({
-    auth: { getUser: async () => ({ data: { user: { id: "u1" } } }) },
-  }),
+const {
+  chatText,
+  getCourse,
+  getMaterials,
+  getMaterialAnalyses,
+  createTutorConversation,
+  appendTutorTurn,
+  renameTutorConversation,
+  setTutorConversationArchived,
+  deleteTutorConversation,
+  isD1EnvPresent,
+  d1Env,
+  resolveTutorUser,
+  limiterCheck,
+  revalidatePath,
+} = vi.hoisted(() => ({
+  chatText: vi.fn(),
+  getCourse: vi.fn(),
+  getMaterials: vi.fn(),
+  getMaterialAnalyses: vi.fn(),
+  createTutorConversation: vi.fn(),
+  appendTutorTurn: vi.fn(),
+  renameTutorConversation: vi.fn(),
+  setTutorConversationArchived: vi.fn(),
+  deleteTutorConversation: vi.fn(),
+  isD1EnvPresent: vi.fn(),
+  d1Env: vi.fn(),
+  resolveTutorUser: vi.fn(),
+  limiterCheck: vi.fn(),
+  revalidatePath: vi.fn(),
 }));
+
+vi.mock("next/cache", () => ({ revalidatePath }));
+vi.mock("@/lib/ai/chat", () => ({ chatText }));
+vi.mock("@/lib/cloudflare/config", () => ({ isD1EnvPresent, d1Env }));
 vi.mock("@/lib/rate-limit", () => ({
   createRateLimiter: () => ({ check: limiterCheck }),
 }));
 
-vi.mock("@/lib/data-provider", () => ({
-  getDataProvider: () => ({ getCourse, getMaterials, getMaterialAnalyses }),
-}));
+vi.mock("@/lib/data-provider", () => {
+  class NotSignedInError extends Error {
+    constructor() {
+      super("Not signed in");
+      this.name = "NotSignedInError";
+    }
+  }
+  return {
+    NotSignedInError,
+    createD1SessionUserResolver: () => resolveTutorUser,
+    getDataProvider: () => ({
+      getCourse,
+      getMaterials,
+      getMaterialAnalyses,
+      createTutorConversation,
+      appendTutorTurn,
+      renameTutorConversation,
+      setTutorConversationArchived,
+      deleteTutorConversation,
+    }),
+  };
+});
 
 const COURSE = {
   course: { id: "c1", name: "Giải tích 2" },
@@ -56,12 +99,32 @@ const ANALYSES = [
 describe("sendTutorMessageAction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    isSupabaseConfigured.mockReturnValue(true);
+    isD1EnvPresent.mockReturnValue(true);
+    d1Env.mockReturnValue({ accountId: "a", databaseId: "d", apiToken: "t" });
+    resolveTutorUser.mockResolvedValue({ userId: "u1", displayName: "Tester" });
     limiterCheck.mockReturnValue({ allowed: true, retryAfterMs: 0 });
     getCourse.mockResolvedValue(COURSE);
     getMaterials.mockResolvedValue(COURSE.materials);
     getMaterialAnalyses.mockResolvedValue(ANALYSES);
     chatText.mockResolvedValue("Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.");
+    createTutorConversation.mockImplementation(async (input: {
+      courseId: string | null;
+      title: string;
+      messages: { role: string; content: string; at: string }[];
+    }) => ({
+      id: "conv-1",
+      courseId: input.courseId,
+      title: input.title,
+      messages: input.messages,
+      archivedAt: null,
+      createdAt: "2026-10-11T00:00:00.000Z",
+      updatedAt: "2026-10-11T00:00:00.000Z",
+    }));
+    appendTutorTurn.mockImplementation(async (id: string) => ({
+      id,
+      messages: [],
+      archivedAt: null,
+    }));
   });
 
   it("refuses with rateLimited before reaching the gateway when the limiter denies", async () => {
@@ -85,6 +148,7 @@ describe("sendTutorMessageAction", () => {
     expect(result).toEqual({
       ok: true,
       reply: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.",
+      conversationId: "conv-1",
     });
     expect(chatText).toHaveBeenCalledTimes(1);
     const { system, messages } = chatText.mock.calls[0][0] as {
@@ -147,8 +211,28 @@ describe("sendTutorMessageAction", () => {
     expect(chatText).not.toHaveBeenCalled();
   });
 
+  it("maps an unauthenticated session to unknown before the context reads or the gateway", async () => {
+    resolveTutorUser.mockRejectedValue(new NotSignedInError());
+
+    const result = await sendTutorMessageAction({ courseId: "c1", message: "hỏi" });
+
+    expect(result).toEqual({ ok: false, error: "unknown" });
+    expect(getCourse).not.toHaveBeenCalled();
+    expect(chatText).not.toHaveBeenCalled();
+  });
+
+  it("maps a D1 failure in the session join to unknown instead of a hard error (audit T1)", async () => {
+    resolveTutorUser.mockRejectedValue(new Error("D1 network down"));
+
+    const result = await sendTutorMessageAction({ courseId: "c1", message: "hỏi" });
+
+    expect(result).toEqual({ ok: false, error: "unknown" });
+    expect(getCourse).not.toHaveBeenCalled();
+    expect(chatText).not.toHaveBeenCalled();
+  });
+
   it("returns a canned reply in mock mode without calling the gateway", async () => {
-    isSupabaseConfigured.mockReturnValue(false);
+    isD1EnvPresent.mockReturnValue(false);
 
     const result = await sendTutorMessageAction({ courseId: "c1", message: "hỏi" });
 
@@ -156,5 +240,144 @@ describe("sendTutorMessageAction", () => {
     if (result.ok) expect(result.reply.length).toBeGreaterThan(0);
     expect(getCourse).not.toHaveBeenCalled();
     expect(chatText).not.toHaveBeenCalled();
+  });
+
+  it("persists the turn as a new conversation when no conversationId is given", async () => {
+    const result = await sendTutorMessageAction({ courseId: "c1", message: "Tiêu chuẩn so sánh là gì?" });
+
+    expect(createTutorConversation).toHaveBeenCalledTimes(1);
+    const input = createTutorConversation.mock.calls[0][0] as {
+      courseId: string | null;
+      title: string;
+      messages: { role: string; content: string }[];
+    };
+    expect(input.courseId).toBe("c1");
+    expect(input.title).toBe("Tiêu chuẩn so sánh là gì?");
+    expect(input.messages).toEqual([
+      { role: "user", content: "Tiêu chuẩn so sánh là gì?", at: expect.any(String) },
+      {
+        role: "assistant",
+        content: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.",
+        at: expect.any(String),
+      },
+    ]);
+    expect(appendTutorTurn).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, conversationId: "conv-1" });
+  });
+
+  it("caps the auto title at 60 characters", async () => {
+    const long = "x".repeat(100);
+
+    await sendTutorMessageAction({ courseId: "c1", message: long });
+
+    const input = createTutorConversation.mock.calls[0][0] as { title: string };
+    expect(input.title).toHaveLength(60);
+  });
+
+  it("appends the turn to the existing conversation when a conversationId is given", async () => {
+    const result = await sendTutorMessageAction({
+      courseId: "c1",
+      message: "câu hỏi tiếp theo",
+      conversationId: "conv-7",
+    });
+
+    expect(createTutorConversation).not.toHaveBeenCalled();
+    expect(appendTutorTurn).toHaveBeenCalledTimes(1);
+    const [id, turns] = appendTutorTurn.mock.calls[0] as [string, { role: string; content: string }[]];
+    expect(id).toBe("conv-7");
+    expect(turns).toEqual([
+      { role: "user", content: "câu hỏi tiếp theo", at: expect.any(String) },
+      {
+        role: "assistant",
+        content: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.",
+        at: expect.any(String),
+      },
+    ]);
+    expect(result).toMatchObject({ ok: true, conversationId: "conv-7" });
+  });
+
+  it("keeps the reply when the history write fails (best-effort persistence)", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    createTutorConversation.mockRejectedValue(new Error("insert failed"));
+
+    const result = await sendTutorMessageAction({ courseId: "c1", message: "hỏi" });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.reply).toBe("Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.");
+      expect(result.conversationId).toBeNull();
+    }
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("persists the canned turn in mock mode too", async () => {
+    isD1EnvPresent.mockReturnValue(false);
+
+    const result = await sendTutorMessageAction({ courseId: "c1", message: "hỏi" });
+
+    expect(createTutorConversation).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, conversationId: "conv-1" });
+  });
+});
+
+describe("tutor conversation management actions (Phase 7 Task 2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    renameTutorConversation.mockResolvedValue(undefined);
+    setTutorConversationArchived.mockResolvedValue(undefined);
+    deleteTutorConversation.mockResolvedValue(undefined);
+  });
+
+  it("renames a conversation with the trimmed title", async () => {
+    const result = await renameTutorConversationAction("conv-1", "  Ôn chương 1  ");
+
+    expect(result).toEqual({ ok: true });
+    expect(renameTutorConversation).toHaveBeenCalledWith("conv-1", "Ôn chương 1");
+  });
+
+  it("refuses an empty, missing or oversized rename without touching the provider", async () => {
+    expect(await renameTutorConversationAction("conv-1", "   ")).toEqual({ ok: false, error: "invalid" });
+    expect(await renameTutorConversationAction("", "tên")).toEqual({ ok: false, error: "invalid" });
+    expect(await renameTutorConversationAction("conv-1", "x".repeat(201))).toEqual({
+      ok: false,
+      error: "invalid",
+    });
+    expect(renameTutorConversation).not.toHaveBeenCalled();
+  });
+
+  it("maps a rename provider failure to unknown", async () => {
+    renameTutorConversation.mockRejectedValue(new Error("row missing"));
+
+    expect(await renameTutorConversationAction("conv-1", "tên")).toEqual({ ok: false, error: "unknown" });
+  });
+
+  it("archives and unarchives through the provider", async () => {
+    expect(await setTutorConversationArchivedAction("conv-1", true)).toEqual({ ok: true });
+    expect(setTutorConversationArchived).toHaveBeenCalledWith("conv-1", true);
+    expect(await setTutorConversationArchivedAction("conv-1", false)).toEqual({ ok: true });
+    expect(setTutorConversationArchived).toHaveBeenCalledWith("conv-1", false);
+  });
+
+  it("refuses an archive call without an id and maps a provider failure to unknown", async () => {
+    expect(await setTutorConversationArchivedAction("  ", true)).toEqual({ ok: false, error: "invalid" });
+    expect(setTutorConversationArchived).not.toHaveBeenCalled();
+
+    setTutorConversationArchived.mockRejectedValue(new Error("rls denied"));
+    expect(await setTutorConversationArchivedAction("conv-1", true)).toEqual({ ok: false, error: "unknown" });
+  });
+
+  it("deletes a conversation and refuses an empty id", async () => {
+    expect(await deleteTutorConversationAction("conv-1")).toEqual({ ok: true });
+    expect(deleteTutorConversation).toHaveBeenCalledWith("conv-1");
+
+    expect(await deleteTutorConversationAction("  ")).toEqual({ ok: false, error: "invalid" });
+    expect(deleteTutorConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps a delete provider failure to unknown", async () => {
+    deleteTutorConversation.mockRejectedValue(new Error("delete blocked"));
+
+    expect(await deleteTutorConversationAction("conv-1")).toEqual({ ok: false, error: "unknown" });
   });
 });

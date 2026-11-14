@@ -41,6 +41,25 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# graft: the markdown graph is committed; machine-local caches are not (graft build regenerates them)
+/graft/.cache/
+/graft/.graph/
 
+# mimosa: local security-scan hook state (machine-local)
+/.mimosa/
 
+# manual walkthrough screenshots (phase residues, machine-local)
+/gui-test-screenshots/
 
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Source-only repository
+*.[mM][dD]
+*.[mM][dD][xX]
+*.[mM][aA][rR][kK][dD][oO][wW][nN]
+/docs/
+/references/
+/deliverables/
+/.agents/
+/.codex/

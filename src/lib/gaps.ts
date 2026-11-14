@@ -48,7 +48,7 @@ interface TopicStats {
  * The gap rule (pure): per (course, topic), accuracy over the most recent
  * GAP_ANSWER_WINDOW answers; below GAP_ACCURACY_THRESHOLD it is an open gap
  * (severity high < 50, medium < 60, low < 70), at or above it an existing open
- * row auto-closes. Entries without a topic (earlier attempts) and empty or
+ * row auto-closes. Entries without a topic (pre-Phase-4 attempts) and empty or
  * whitespace topics are skipped — they cannot key a gap; topics are trimmed
  * before grouping so padded variants of one topic stay one gap.
  */

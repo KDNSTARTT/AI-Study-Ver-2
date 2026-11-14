@@ -4,11 +4,11 @@ import Link from "next/link";
 
 import PageHeader from "@/components/ui/page-header";
 import { EmptyState } from "@/components/ui/state-blocks";
-import { getDataProvider } from "@/lib/data-provider";
+import { getSessionProvider } from "@/lib/session-profile";
 import type { Course, Lesson } from "@/lib/types";
 
 export default async function LessonsPage() {
-  const provider = getDataProvider();
+  const provider = getSessionProvider();
   const [courses, t, tCommon] = await Promise.all([
     provider.getCourses(),
     getTranslations("lessons"),

@@ -4,6 +4,7 @@ import {
   analysisSchema,
   flashcardsSchema,
   lessonSchema,
+  libraryReviewSchema,
   quizSchema,
 } from "./schemas";
 
@@ -177,7 +178,7 @@ describe("quizSchema", () => {
   });
 });
 
-describe("size caps", () => {
+describe("size caps (audit F3)", () => {
   it("rejects an oversized analysis summary", () => {
     const result = analysisSchema.safeParse({
       ...validAnalysis,
@@ -217,5 +218,37 @@ describe("size caps", () => {
       ],
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("libraryReviewSchema (phase 9c upload review)", () => {
+  const acceptReply = {
+    verdict: "accept",
+    reason: "Tài liệu là bài giảng Chuỗi số đầy đủ, nội dung rõ ràng.",
+    suggestedTitle: "Giải tích 2: Chuỗi số và hội tụ",
+    suggestedSubject: "Giải tích",
+  };
+
+  it("parses an accept verdict with all four keys", () => {
+    expect(libraryReviewSchema.safeParse(acceptReply).success).toBe(true);
+  });
+
+  it("parses a reject verdict the same way", () => {
+    const result = libraryReviewSchema.safeParse({
+      ...acceptReply,
+      verdict: "reject",
+      reason: "Văn bản chỉ chứa quảng cáo, không có nội dung học tập.",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.verdict).toBe("reject");
+  });
+
+  it("refuses an unknown verdict and missing keys", () => {
+    expect(
+      libraryReviewSchema.safeParse({ ...acceptReply, verdict: "maybe" }).success,
+    ).toBe(false);
+    const incomplete: Record<string, unknown> = { ...acceptReply };
+    delete incomplete["suggestedSubject"];
+    expect(libraryReviewSchema.safeParse(incomplete).success).toBe(false);
   });
 });

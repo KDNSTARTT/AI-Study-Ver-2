@@ -1,12 +1,44 @@
 "use server";
 
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { normalizeEmail } from "@/lib/auth/email";
+import { createAuthLimiter } from "@/lib/auth/limiter";
+import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { createOtp, verifyOtp } from "@/lib/auth/otp";
+import { consumeResetToken, createResetToken } from "@/lib/auth/reset-token";
+import {
+  createSession,
+  hashToken,
+  revokeSession,
+  SESSION_COOKIE_NAME,
+} from "@/lib/auth/session";
+import { setSessionCookie } from "@/lib/auth/session-cookie";
+import { createD1AuthStore } from "@/lib/auth/d1-store";
+import { d1Env } from "@/lib/cloudflare/config";
+import { D1Client } from "@/lib/cloudflare/d1-client";
+import { createResendTransport, devDeliveryFallbackNotice, resolveAppOrigin, resolveEmailConfig, type EmailMessage } from "@/lib/email/email";
+import { buildOtpEmail, buildPasswordResetEmail } from "@/lib/email/templates";
+import { displayNameFromAuthUser } from "@/lib/data-provider";
 
-// Error keys the sign-in form maps to catalog strings (never raw provider text).
-export type AuthError = "invalid_credentials" | "email_taken" | "generic";
+// Error keys the forms map to catalog strings (never raw provider text).
+export type AuthError =
+  | "invalid_credentials"
+  | "email_taken"
+  | "rate_limited"
+  | "generic"
+  // phase 9a: sign-up OTP verification.
+  | "unverified"
+  | "otp_invalid"
+  | "otp_expired"
+  | "otp_locked"
+  // phase 9a: password reset + change.
+  | "reset_invalid"
+  | "same_password"
+  | "wrong_current_password"
+  // phase 9a: the send itself failed (config / network / provider rejection).
+  | "email_failed";
 
 export interface SignInResult {
   ok: boolean;
@@ -15,17 +47,126 @@ export interface SignInResult {
 
 export interface SignUpResult {
   ok: boolean;
+  /** The account exists but needs the emailed OTP; the client routes to /verify-email. */
+  needsVerification?: boolean;
   error?: AuthError;
-  /** true when the project requires email confirmation: no session yet */
-  needsEmailConfirm?: boolean;
+}
+
+export interface OtpResult {
+  ok: boolean;
+  error?: AuthError;
+}
+
+export interface PasswordActionResult {
+  ok: boolean;
+  error?: AuthError;
+}
+
+// Per-process brute-force limiters, keyed by the normalized email (phase 8
+// audit P1): one shared for credential checks, one per email-sending surface
+// (phase 9a: "every send is rate-limited per email").
+const authLimiter = createAuthLimiter();
+const otpSendLimiter = createAuthLimiter();
+const resetSendLimiter = createAuthLimiter();
+
+// d1Env() is null only in a dev setup without the D1 vars (mock mode), where
+// no auth store exists to check against; in production it throws instead of
+// half-serving.
+function authClient(): D1Client | null {
+  const env = d1Env();
+  return env ? new D1Client(env) : null;
+}
+
+// The email seam: config resolves at call time (builds stay key-free); a
+// missing/misconfigured env surfaces as email_failed, never as a crash.
+// Dev exception (NODE_ENV=development only): a delivery the provider cannot
+// complete (the Resend sandbox delivers to the account owner's address only)
+// prints the rendered body to the server console and reports handled, so
+// sign-up and password reset stay verifiable locally. Production and tests
+// always map the failure to email_failed.
+function isDevEmailFallback(): boolean {
+  return process.env.NODE_ENV === "development";
+}
+
+function emailTransport(): { send(message: EmailMessage): Promise<boolean> } | null {
+  try {
+    const config = resolveEmailConfig();
+    const transport = createResendTransport(config);
+    return {
+      async send(message) {
+        try {
+          await transport.send(message);
+          return true;
+        } catch (error) {
+          // The user sees email_failed; this line is the diagnostic trace.
+          console.error("[email] send failed:", error instanceof Error ? error.message : error);
+          if (isDevEmailFallback()) {
+            console.warn(devDeliveryFallbackNotice(message));
+            return true;
+          }
+          return false;
+        }
+      },
+    };
+  } catch (error) {
+    console.error("[email] config invalid:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+async function sendEmail(message: EmailMessage): Promise<boolean> {
+  const email = emailTransport();
+  if (!email) {
+    if (isDevEmailFallback()) {
+      console.warn(devDeliveryFallbackNotice(message));
+      return true;
+    }
+    return false;
+  }
+  return email.send(message);
+}
+
+// Dev fallback origin for links (production requires APP_BASE_URL and throws,
+// which the callers map to email_failed).
+async function emailOrigin(): Promise<string> {
+  const headerList = await headers();
+  const host = headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "";
+  const proto = headerList.get("x-forwarded-proto") ?? "http";
+  return resolveAppOrigin({
+    isProduction: process.env.NODE_ENV === "production",
+    appBaseUrl: process.env.APP_BASE_URL ?? "",
+    requestOrigin: host ? `${proto}://${host}` : "",
+  });
 }
 
 export async function signInAction(email: string, password: string): Promise<SignInResult> {
-  const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-  if (error) {
-    return { ok: false, error: error.status === 400 ? "invalid_credentials" : "generic" };
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+
+  const normalized = normalizeEmail(email);
+  if (!authLimiter.check(normalized).allowed) return { ok: false, error: "rate_limited" };
+
+  const store = createD1AuthStore(client);
+  const user = await store.findUserByEmail(normalized);
+  // One error for unknown email and wrong password alike: the store lookup
+  // must not reveal which accounts exist.
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
+    return { ok: false, error: "invalid_credentials" };
   }
+
+  if (user.email_verified === 0) {
+    // Correct credentials for an unverified account: re-send the OTP
+    // (rate-limited, best-effort — the verify screen offers an explicit
+    // resend that surfaces failures) and route the client to verification.
+    if (otpSendLimiter.check(normalized).allowed) {
+      const { code } = await createOtp(store.otp, user.id);
+      await sendEmail({ to: normalized, ...buildOtpEmail({ code }) });
+    }
+    return { ok: false, error: "unverified" };
+  }
+
+  const created = await createSession(store, user.id);
+  await setSessionCookie(created.token);
   return { ok: true };
 }
 
@@ -34,34 +175,173 @@ export async function signUpAction(input: {
   password: string;
   fullName: string;
 }): Promise<SignUpResult> {
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.auth.signUp({
-    email: input.email.trim(),
-    password: input.password,
-    options: { data: { full_name: input.fullName.trim() } },
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+
+  const normalized = normalizeEmail(input.email);
+  if (!normalized || input.password.length < 6) return { ok: false, error: "generic" };
+  if (!authLimiter.check(normalized).allowed) return { ok: false, error: "rate_limited" };
+  if (!otpSendLimiter.check(normalized).allowed) return { ok: false, error: "rate_limited" };
+
+  const store = createD1AuthStore(client);
+  if (await store.findUserByEmail(normalized)) return { ok: false, error: "email_taken" };
+
+  const user = await store.createUser({
+    email: normalized,
+    passwordHash: await hashPassword(input.password),
+    fullName: displayNameFromAuthUser({ full_name: input.fullName.trim() }, normalized),
   });
-  if (error) {
-    const taken = error.status === 422 || /already registered|already exists/i.test(error.message);
-    return { ok: false, error: taken ? "email_taken" : "generic" };
+
+  // Phase 9a: the session starts only after the emailed OTP verifies the
+  // address. A failed send leaves the account created but unverified —
+  // signing in with the right password re-sends the code.
+  const { code } = await createOtp(store.otp, user.id);
+  const sent = await sendEmail({ to: normalized, ...buildOtpEmail({ code }) });
+  if (!sent) return { ok: false, error: "email_failed" };
+  return { ok: true, needsVerification: true };
+}
+
+export async function verifyOtpAction(email: string, code: string): Promise<OtpResult> {
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+
+  const normalized = normalizeEmail(email);
+  if (!normalized || !/^\d{6}$/.test(code.trim())) return { ok: false, error: "otp_invalid" };
+
+  const store = createD1AuthStore(client);
+  const user = await store.findUserByEmail(normalized);
+  if (!user) return { ok: false, error: "otp_invalid" };
+
+  const result = await verifyOtp(store.otp, user.id, code.trim());
+  if (!result.ok) {
+    return {
+      ok: false,
+      error:
+        result.reason === "expired" ? "otp_expired" : result.reason === "locked" ? "otp_locked" : "otp_invalid",
+    };
   }
-  if (!data.session) return { ok: true, needsEmailConfirm: true };
+
+  await store.setEmailVerified(user.id, 1);
+  const created = await createSession(store, user.id);
+  await setSessionCookie(created.token);
   return { ok: true };
 }
 
-export async function signInWithGoogleAction(): Promise<{ ok: boolean; url?: string }> {
-  const supabase = await createSupabaseServerClient();
-  const head = await headers();
-  const origin = head.get("origin") ?? "http://localhost:3000";
-  const { data, error } = await supabase.auth.signInWithOAuth({
-    provider: "google",
-    options: { redirectTo: `${origin}/auth/callback` },
+export async function resendOtpAction(email: string): Promise<OtpResult> {
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+
+  const normalized = normalizeEmail(email);
+  if (!otpSendLimiter.check(normalized).allowed) return { ok: false, error: "rate_limited" };
+
+  const store = createD1AuthStore(client);
+  const user = await store.findUserByEmail(normalized);
+  // Anti-enumeration: the answer is ok whether or not the account exists.
+  if (user) {
+    const { code } = await createOtp(store.otp, user.id);
+    const sent = await sendEmail({ to: normalized, ...buildOtpEmail({ code }) });
+    if (!sent) return { ok: false, error: "email_failed" };
+  }
+  return { ok: true };
+}
+
+export async function requestPasswordResetAction(email: string): Promise<PasswordActionResult> {
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+
+  const normalized = normalizeEmail(email);
+  if (!normalized) return { ok: true };
+  if (!resetSendLimiter.check(normalized).allowed) return { ok: false, error: "rate_limited" };
+
+  const store = createD1AuthStore(client);
+  const user = await store.findUserByEmail(normalized);
+  // Anti-enumeration: unknown emails answer ok with no send. (Existence is
+  // anyway visible through sign-up's email_taken — this softens, not seals.)
+  if (!user) return { ok: true };
+
+  const { token } = await createResetToken(store.resetTokens, user.id);
+  let origin: string;
+  try {
+    origin = await emailOrigin();
+  } catch {
+    return { ok: false, error: "email_failed" };
+  }
+  const sent = await sendEmail({
+    to: normalized,
+    ...buildPasswordResetEmail({ resetUrl: `${origin}/reset-password?token=${encodeURIComponent(token)}` }),
   });
-  if (error || !data.url) return { ok: false };
-  return { ok: true, url: data.url };
+  if (!sent) return { ok: false, error: "email_failed" };
+  return { ok: true };
+}
+
+export async function resetPasswordAction(token: string, newPassword: string): Promise<PasswordActionResult> {
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+  if (!token || newPassword.length < 6) return { ok: false, error: "generic" };
+
+  const store = createD1AuthStore(client);
+  // Differ-check against the stored scrypt hash BEFORE burning the
+  // single-use token, so a typo costs a retry, not a new email.
+  const record = await store.resetTokens.findByTokenHash(hashToken(token));
+  if (!record) return { ok: false, error: "reset_invalid" };
+  const user = await store.findUserById(record.userId);
+  if (!user) return { ok: false, error: "reset_invalid" };
+  if (await verifyPassword(newPassword, user.password_hash)) {
+    return { ok: false, error: "same_password" };
+  }
+
+  // Single-use: consumes the row, kills the user's other pending tokens and
+  // revokes ALL of the user's sessions (the reset core's contract).
+  const consumed = await consumeResetToken({ resetTokens: store.resetTokens, sessions: store }, token);
+  if (!consumed) return { ok: false, error: "reset_invalid" };
+
+  await store.updatePasswordHash(user.id, await hashPassword(newPassword));
+  // Email ownership was just proven through the link; this is also how a
+  // Google-only account (phase 9b) sets its first password.
+  await store.setEmailVerified(user.id, 1);
+  const created = await createSession(store, user.id);
+  await setSessionCookie(created.token);
+  return { ok: true };
+}
+
+export async function changePasswordAction(
+  currentPassword: string,
+  newPassword: string,
+): Promise<PasswordActionResult> {
+  const client = authClient();
+  if (!client) return { ok: false, error: "generic" };
+  if (newPassword.length < 6) return { ok: false, error: "generic" };
+
+  const jar = await cookies();
+  const token = jar.get(SESSION_COOKIE_NAME)?.value;
+  const store = createD1AuthStore(client);
+  const session = token ? await store.findByTokenHash(hashToken(token)) : null;
+  if (!session || session.expiresAt <= new Date().toISOString()) {
+    return { ok: false, error: "generic" };
+  }
+
+  const user = await store.findUserById(session.userId);
+  if (!user) return { ok: false, error: "generic" };
+
+  if (!(await verifyPassword(currentPassword, user.password_hash))) {
+    return { ok: false, error: "wrong_current_password" };
+  }
+  if (await verifyPassword(newPassword, user.password_hash)) {
+    return { ok: false, error: "same_password" };
+  }
+
+  await store.updatePasswordHash(user.id, await hashPassword(newPassword));
+  // Sessions stay: only the reset contract revokes (the user keeps working).
+  return { ok: true };
 }
 
 export async function signOutAction(): Promise<void> {
-  const supabase = await createSupabaseServerClient();
-  await supabase.auth.signOut();
+  const client = authClient();
+  const jar = await cookies();
+  if (client) {
+    const store = createD1AuthStore(client);
+    await revokeSession(store, jar.get(SESSION_COOKIE_NAME)?.value);
+  }
+  jar.delete(SESSION_COOKIE_NAME);
   redirect("/sign-in");
 }

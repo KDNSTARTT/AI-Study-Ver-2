@@ -21,7 +21,7 @@ import {
 } from "@/lib/ai/schemas";
 import { getDataProvider } from "@/lib/data-provider";
 import { mockCannedAnalysis, mockCannedFlashcards, mockCannedLesson, mockCannedQuiz } from "@/lib/mock/data";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { isD1EnvPresent } from "@/lib/cloudflare/config";
 
 export type AnalyzeActionError = "noText" | "aiFailed" | "unknown";
 
@@ -82,7 +82,7 @@ export async function analyzeMaterialAction(materialId: string): Promise<Analyze
     revalidatePath(`/courses/${input.courseId}`);
   };
 
-  if (!isSupabaseConfigured()) {
+  if (!isD1EnvPresent()) {
     // Mock mode: canned content after a short delay so the flow stays walkable.
     await new Promise((resolve) => setTimeout(resolve, 1200));
     await provider.upsertAnalysis(id, mockCannedAnalysis(input.name));
@@ -155,7 +155,7 @@ export async function generateLessonAction(
 
   let lesson;
   try {
-    if (isSupabaseConfigured()) {
+    if (isD1EnvPresent()) {
       const { system, user } = buildLessonMessages(analysis);
       lesson = await chatJSON({ system, user, schema: lessonSchema });
     } else {
@@ -207,7 +207,7 @@ export async function generateFlashcardsAction(lessonId: string): Promise<
 
   let cards;
   try {
-    if (isSupabaseConfigured()) {
+    if (isD1EnvPresent()) {
       const { system, user } = buildFlashcardsMessages(analysis, {
         title: lesson.title,
         summary: lesson.summary,
@@ -271,7 +271,7 @@ export async function generateQuizAction(
 
   let quiz;
   try {
-    if (isSupabaseConfigured()) {
+    if (isD1EnvPresent()) {
       const { system, user } = buildQuizMessages(analysis, {
         title: lesson.title,
         summary: lesson.summary,
