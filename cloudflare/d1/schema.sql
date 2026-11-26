@@ -75,8 +75,7 @@
 --   ON DELETE CASCADE: auth_sessions (phase 8), and phase 9a's
 --   password_resets / email_otp / auth_identities (the plan's phase 9 FK
 --   decision, extending this header exception in Task 2 — not a silent
---   deviation). Phase 10 password_change_requests cascade via auth_sessions.
---   Library rows are app-data again: their user_id is plain
+--   deviation). Library rows are app-data again: their user_id is plain
 --   TEXT; their real FKs point at the catalog tables (schools / subjects —
 --   no ON DELETE action, so a catalog entry still referenced by a document
 --   cannot be deleted; catalogs are edited, not deleted, at pilot scale)
@@ -123,16 +122,6 @@ create table auth_sessions (
 create unique index auth_sessions_token_hash_uniq on auth_sessions (token_hash);
 create index auth_sessions_user_id_idx on auth_sessions (user_id);
 create index auth_sessions_expires_idx on auth_sessions (expires_at);
-
-create table password_change_requests (
-  session_id text primary key not null references auth_sessions (id) on delete cascade,
-  request_id text not null,
-  code_hash text not null,
-  current_password_hash text not null,
-  new_password_hash text not null,
-  attempts integer not null default 0,
-  expires_at text not null
-);
 
 -- ============================================================ phase 9a auth (resets / otp / identities)
 --
@@ -303,8 +292,7 @@ create table quizzes (
   title text not null,
   questions text not null default '[]',
   source text not null default 'ai' check (source in ('ai', 'manual', 'ai_edited')),
-  created_at text not null,
-  version integer not null default 0
+  created_at text not null
 );
 
 create index quizzes_course_id_idx on quizzes (course_id);
@@ -315,8 +303,8 @@ create index quizzes_lesson_id_idx on quizzes (lesson_id);
 create table quiz_attempts (
   id text primary key,
   user_id text not null,
-  quiz_id text not null,
-  course_id text not null,
+  quiz_id text not null references quizzes (id) on delete cascade,
+  course_id text not null references courses (id) on delete cascade,
   score_pct real not null,
   correct_count integer not null,
   total_count integer not null,
@@ -380,26 +368,18 @@ create table study_plan_entries (
   course_id text references courses (id) on delete set null,
   planned_minutes integer not null default 30,
   status text not null default 'planned' check (status in ('planned', 'done', 'missed')),
-  created_at text not null,
-  lesson_id text references lessons (id) on delete set null
-    check (lesson_id is null or activity in ('lesson', 'flashcards')),
-  quiz_id text references quizzes (id) on delete set null
-    check (quiz_id is null or (activity = 'quiz' and lesson_id is null)),
-  completed_automatically integer not null default 0
-    check (completed_automatically = 0 or (completed_automatically = 1 and status = 'done'))
+  created_at text not null
 );
 
 create index study_plan_entries_course_id_idx on study_plan_entries (course_id);
 create index study_plan_entries_user_date_idx on study_plan_entries (user_id, date);
-create index study_plan_entries_lesson_link_idx on study_plan_entries (lesson_id) where lesson_id is not null;
-create index study_plan_entries_quiz_link_idx on study_plan_entries (quiz_id) where quiz_id is not null;
 
 -- ============================================================ study_sessions (append-only)
 
 create table study_sessions (
   id text primary key,
   user_id text not null,
-  course_id text,
+  course_id text references courses (id) on delete set null,
   kind text not null check (kind in ('lesson', 'quiz', 'flashcards', 'review', 'minigame')),
   started_at text not null,
   minutes integer not null default 0,
@@ -457,38 +437,10 @@ create table tutor_conversations (
   messages text not null default '[]',
   archived_at text,
   created_at text not null,
-  updated_at text not null,
-  read_only integer not null default 0 check (read_only in (0, 1))
+  updated_at text not null
 );
 
 create index tutor_conversations_user_updated_idx on tutor_conversations (user_id, updated_at desc);
-
-create table material_cleanup (
-  id text primary key,
-  user_id text not null,
-  storage_path text not null,
-  completed_at text
-);
-create index material_cleanup_pending_idx on material_cleanup (user_id, id) where completed_at is null;
-
-create table private_file_allocations (
-  id text primary key,
-  user_id text not null,
-  course_id text,
-  storage_path text not null check (storage_path <> '' and storage_path not like 'library/%'),
-  bytes integer check (bytes is null or (typeof(bytes) = 'integer' and bytes >= 0)),
-  state text not null check (state in ('reserved', 'active', 'cleanup')),
-  lease_until text,
-  upload_id text,
-  cleanup_attempts integer not null default 0 check (cleanup_attempts >= 0),
-  check ((state = 'reserved') = (lease_until is not null)),
-  check (state <> 'reserved' or (bytes > 0 and bytes is not null and course_id is not null)),
-  check (state <> 'active' or upload_id is null)
-);
-create index private_file_allocations_owner_state on private_file_allocations (user_id, state, lease_until);
-create index private_file_allocations_unreconciled on private_file_allocations (user_id, id) where bytes is null;
-create index private_file_allocations_cleanup on private_file_allocations (user_id, cleanup_attempts, id)
-  where state = 'cleanup' and bytes is not null;
 
 -- ============================================================ phase 9c library
 --
@@ -556,32 +508,6 @@ create index library_documents_file_hash_idx on library_documents (file_hash);
 create index library_documents_browse_idx on library_documents (school_id, subject_id, created_at desc);
 create index library_documents_user_created_idx on library_documents (user_id, created_at desc);
 
--- begin library PDF previews
-create table library_pdf_previews (
-  document_id text primary key references library_documents (id) on delete cascade,
-  page_count integer check (page_count > 0),
-  next_page integer not null default 1 check (next_page > 0),
-  lease_token text,
-  lease_until integer not null default 0,
-  retry_at integer not null default 0,
-  failures integer not null default 0
-);
-
-create index library_pdf_previews_due_idx on library_pdf_previews (retry_at, document_id)
-  where next_page <= 20 and (page_count is null or next_page <= page_count);
-
-create table library_original_uploads (
-  document_id text primary key,
-  user_id text not null,
-  storage_path text not null unique,
-  state text not null check (state in ('uploading', 'stored', 'cleanup')),
-  retry_at integer not null
-);
-
-create index library_original_uploads_due_idx on library_original_uploads (retry_at, document_id)
-  where state in ('stored', 'cleanup');
--- end library PDF previews
-
 create table library_downloads (
   id text primary key,
   user_id text not null,
@@ -619,57 +545,3 @@ create table document_reports (
 -- One report per user per document; the report table is the removal intake
 -- (report-and-remove — no moderation backend at pilot scale).
 create unique index document_reports_document_user_uniq on document_reports (document_id, user_id);
-
--- BEGIN Task 6 tutor passages
-alter table materials add column tutor_index_key text;
-alter table materials add column tutor_pdf_page_starts text;
-
-create table if not exists tutor_passages (
-  id integer primary key,
-  material_id text not null references materials (id) on delete cascade,
-  scope text not null,
-  body text not null,
-  terms text not null,
-  page integer
-);
-
-create index if not exists tutor_passages_material_idx on tutor_passages (material_id);
-create virtual table if not exists tutor_passages_fts using fts5(
-  scope, terms, content='tutor_passages', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
-);
-
-create trigger if not exists tutor_passages_insert after insert on tutor_passages begin
-  insert into tutor_passages_fts (rowid, scope, terms) values (new.id, new.scope, new.terms);
-end;
-
-create trigger if not exists tutor_passages_delete after delete on tutor_passages begin
-  insert into tutor_passages_fts (tutor_passages_fts, rowid, scope, terms) values ('delete', old.id, old.scope, old.terms);
-end;
-
-alter table materials add column tutor_text_revision integer not null default 0;
-alter table materials add column tutor_pdf_page_revision integer not null default 0;
-
-
-create trigger tutor_passages_invalidate
-after update of raw_text, course_id, user_id on materials
-when old.raw_text is not new.raw_text or old.course_id is not new.course_id or old.user_id is not new.user_id
-begin
-  delete from tutor_passages where material_id = new.id;
-  update materials set tutor_index_key = null,
-    tutor_text_revision = old.tutor_text_revision + (old.raw_text is not new.raw_text)
-  where id = new.id;
-end;
-
--- UPDATE OF records that offsets were supplied even if the JSON is identical.
--- Both triggers use OLD's text revision, so their execution order is irrelevant.
-create trigger tutor_passages_record_pages
-after update of tutor_pdf_page_starts on materials
-when old.tutor_pdf_page_starts is not new.tutor_pdf_page_starts
-  or old.tutor_pdf_page_revision <> old.tutor_text_revision + (old.raw_text is not new.raw_text)
-begin
-  delete from tutor_passages where material_id = new.id;
-  update materials set tutor_index_key = null,
-    tutor_pdf_page_revision = old.tutor_text_revision + (old.raw_text is not new.raw_text)
-  where id = new.id;
-end;
--- END Task 6 tutor passages

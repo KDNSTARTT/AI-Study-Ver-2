@@ -11,43 +11,9 @@ const SCHEMA_PATH = fileURLToPath(
   new URL("../../../cloudflare/d1/schema.sql", import.meta.url),
 );
 
-it("upgrades existing plan items without changing their manual status", () => {
-  const db = new Database(":memory:");
-  try {
-    db.pragma("foreign_keys = ON");
-    db.exec(`
-      create table lessons (id text primary key);
-      create table quizzes (id text primary key);
-      create table study_plan_entries (
-        id text primary key, activity text not null, status text not null
-      );
-      insert into study_plan_entries values ('legacy-done', 'review', 'done');
-      insert into study_plan_entries values ('planned-quiz', 'quiz', 'planned');
-      insert into quizzes values ('linked-quiz');
-    `);
-    db.exec(readFileSync(new URL("../../../cloudflare/d1/upgrade-phase10-task12.sql", import.meta.url), "utf8"));
-    const read = db.prepare("select status, lesson_id, quiz_id, completed_automatically from study_plan_entries where id = ?");
-    expect(read.get("legacy-done")).toEqual({
-      status: "done", lesson_id: null, quiz_id: null, completed_automatically: 0,
-    });
-    db.exec(`
-      update study_plan_entries set quiz_id = 'linked-quiz', status = 'done', completed_automatically = 1 where id = 'planned-quiz';
-      delete from quizzes where id = 'linked-quiz';
-    `);
-    expect(read.get("planned-quiz")).toEqual({
-      status: "done", lesson_id: null, quiz_id: null, completed_automatically: 1,
-    });
-  } finally {
-    db.close();
-  }
-});
-
 const TABLE_COLUMNS: Record<string, string[]> = {
   users: ["id", "email", "password_hash", "full_name", "created_at", "email_verified"],
   auth_sessions: ["id", "user_id", "token_hash", "created_at", "expires_at"],
-  password_change_requests: [
-    "session_id", "request_id", "code_hash", "current_password_hash", "new_password_hash", "attempts", "expires_at",
-  ],
   password_resets: ["id", "user_id", "token_hash", "created_at", "expires_at"],
   email_otp: ["id", "user_id", "code_hash", "attempts", "created_at", "expires_at"],
   auth_identities: ["id", "user_id", "provider", "provider_sub", "created_at"],
@@ -85,13 +51,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "word_count",
     "error_message",
     "uploaded_at",
-    "tutor_index_key",
-    "tutor_pdf_page_starts",
-    "tutor_text_revision",
-    "tutor_pdf_page_revision",
   ],
-  tutor_passages: ["id", "material_id", "scope", "body", "terms", "page"],
-  tutor_passages_fts: ["scope", "terms"],
   material_analyses: [
     "id",
     "user_id",
@@ -140,7 +100,6 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "questions",
     "source",
     "created_at",
-    "version",
   ],
   quiz_attempts: [
     "id",
@@ -185,9 +144,6 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "planned_minutes",
     "status",
     "created_at",
-    "lesson_id",
-    "quiz_id",
-    "completed_automatically",
   ],
   study_sessions: [
     "id",
@@ -199,8 +155,6 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "meta",
   ],
   xp_ledger: ["id", "user_id", "amount", "source", "description", "awarded_at"],
-  material_cleanup: ["id", "user_id", "storage_path", "completed_at"],
-  private_file_allocations: ["id", "user_id", "course_id", "storage_path", "bytes", "state", "lease_until", "upload_id", "cleanup_attempts"],
   tutor_conversations: [
     "id",
     "user_id",
@@ -210,7 +164,6 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "archived_at",
     "created_at",
     "updated_at",
-    "read_only",
   ],
   schools: ["id", "name", "short_name"],
   subjects: ["id", "name"],
@@ -232,18 +185,11 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "created_at",
   ],
   library_downloads: ["id", "user_id", "document_id", "downloaded_at"],
-  library_pdf_previews: ["document_id", "page_count", "next_page", "lease_token", "lease_until", "retry_at", "failures"],
-  library_original_uploads: ["document_id", "user_id", "storage_path", "state", "retry_at"],
   download_grants: ["id", "user_id", "kind", "period_key", "amount", "granted_at"],
   document_reports: ["id", "document_id", "user_id", "created_at"],
 };
 
 const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
-  tutor_passages_material_idx: { table: "tutor_passages", unique: false },
-  material_cleanup_pending_idx: { table: "material_cleanup", unique: false },
-  private_file_allocations_owner_state: { table: "private_file_allocations", unique: false },
-  private_file_allocations_unreconciled: { table: "private_file_allocations", unique: false },
-  private_file_allocations_cleanup: { table: "private_file_allocations", unique: false },
   course_milestones_owner_course_due: { table: "course_milestones", unique: false },
   users_email_uniq: { table: "users", unique: true },
   auth_sessions_token_hash_uniq: { table: "auth_sessions", unique: true },
@@ -269,8 +215,6 @@ const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
   tasks_user_deadline_idx: { table: "tasks", unique: false },
   study_plan_entries_course_id_idx: { table: "study_plan_entries", unique: false },
   study_plan_entries_user_date_idx: { table: "study_plan_entries", unique: false },
-  study_plan_entries_lesson_link_idx: { table: "study_plan_entries", unique: false },
-  study_plan_entries_quiz_link_idx: { table: "study_plan_entries", unique: false },
   study_sessions_course_id_idx: { table: "study_sessions", unique: false },
   study_sessions_user_started_idx: { table: "study_sessions", unique: false },
   xp_ledger_user_awarded_idx: { table: "xp_ledger", unique: false },
@@ -289,8 +233,6 @@ const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
   library_documents_browse_idx: { table: "library_documents", unique: false },
   library_documents_user_created_idx: { table: "library_documents", unique: false },
   library_downloads_user_downloaded_idx: { table: "library_downloads", unique: false },
-  library_pdf_previews_due_idx: { table: "library_pdf_previews", unique: false },
-  library_original_uploads_due_idx: { table: "library_original_uploads", unique: false },
   download_grants_unique_period_idx: { table: "download_grants", unique: true },
   document_reports_document_user_uniq: { table: "document_reports", unique: true },
 };
@@ -315,12 +257,12 @@ describe("cloudflare/d1/schema.sql", () => {
     expect(() => freshDb()).not.toThrow();
   });
 
-  it("creates the expected tables with their exact columns", () => {
+  it("creates exactly the 25 tables with their exact columns", () => {
     const db = freshDb();
     const tables = (
       db
         .prepare(
-          "select name from pragma_table_list where schema = 'main' and type in ('table', 'virtual') and name not like 'sqlite_%' order by name",
+          "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name",
         )
         .all() as { name: string }[]
     ).map((row) => row.name);

@@ -4,7 +4,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import MaterialRow from "@/components/materials/material-row";
-import DeleteContentButton from "@/components/materials/delete-content-button";
 import MilestonesPanel from "@/components/courses/milestones-panel";
 import PasteTextDialog from "@/components/materials/paste-text-dialog";
 import UploadMaterialDialog from "@/components/materials/upload-material-dialog";
@@ -37,12 +36,14 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
   if (!detail) notFound();
 
   const { course, materials, lessons, accuracyPct, dueCards } = detail;
-  const [t, tMaterials, tCommon, lessonIds] = await Promise.all([
+  const [t, tMaterials, tCommon] = await Promise.all([
     getTranslations("courses"),
     getTranslations("materials"),
     getTranslations("common"),
-    getSessionProvider().getLinkedLessonIds(materials.map((material) => material.id)),
   ]);
+
+  const lessonForMaterial = (materialId: string) =>
+    lessons.find((lesson) => lesson.materialId === materialId);
 
   const ghostTrigger =
     "text-primary hover:bg-primary-soft inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft";
@@ -88,7 +89,6 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
             </div>
             <p className="text-muted mt-0.5 text-[13px] font-semibold">{course.description}</p>
           </div>
-          <DeleteContentButton kind="course" id={course.id} name={course.name} />
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -192,15 +192,18 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
             <EmptyState title={t("emptyMaterials")} />
           ) : (
             <div className="flex flex-col">
-              {materials.map((material) => (
-                <MaterialRow
-                  key={material.id}
-                  material={material}
-                  lessonId={lessonIds[material.id]}
-                  lessonEntry="course"
-                  analysis={analysesByMaterial[material.id]}
-                />
-              ))}
+              {materials.map((material) => {
+                const lesson = lessonForMaterial(material.id);
+                return (
+                  <MaterialRow
+                    key={material.id}
+                    material={material}
+                    lessonHref={lesson && material.status === "analyzed" ? `/lessons/${lesson.id}?from=course` : undefined}
+                    analysis={analysesByMaterial[material.id]}
+                    canGenerateLesson={material.status === "analyzed" && !lesson}
+                  />
+                );
+              })}
             </div>
           )}
         </SectionCard>

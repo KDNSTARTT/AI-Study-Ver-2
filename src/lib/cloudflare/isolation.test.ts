@@ -30,8 +30,6 @@ function client() {
 function seedBWorld() {
   const exec = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
   exec("insert into profiles (id, display_name) values (?, 'Bob')", USER_B);
-  exec("insert into material_cleanup (id, user_id, storage_path) values ('b-queued', ?, 'b/private')", USER_B);
-  exec("insert into private_file_allocations (id, user_id, storage_path, bytes, state) values ('b-queued', ?, 'b/private', 123, 'cleanup')", USER_B);
   exec(
     "insert into courses (id, user_id, name, exam_date, created_at) values ('b-course', ?, 'B course', '2026-12-01T00:00:00Z', '2026-10-01T00:00:00Z')",
     USER_B,
@@ -124,8 +122,6 @@ function worldB(): Record<string, unknown> {
     "courses",
     "course_milestones",
     "materials",
-    "material_cleanup",
-    "private_file_allocations",
     "material_analyses",
     "lessons",
     "flashcards",
@@ -177,13 +173,13 @@ const LESSON = {
   sections: [{ heading: "h", paragraphs: ["p"], keyPoints: ["k"] }],
 };
 const QUESTION = {
-  type: "mcq" as const,
+  type: "mcq",
   prompt: "p",
   options: ["a", "b"],
   answerIndex: 0,
   explanation: "e",
   topic: "t",
-};
+} as never;
 const CARDS = [
   { front: "f1", back: "b1", topic: "t1" },
   { front: "f2", back: "b2", topic: "t2" },
@@ -217,11 +213,6 @@ const CASES: Case[] = [
   { method: "getCourse", act: (p) => p.getCourse("b-course"), rejects: /Course not found/ },
   { method: "getMaterials", act: (p) => p.getMaterials(), expect: (r) => expect(r).toEqual([]) },
   {
-    method: "getPrivateStorageUsage",
-    act: (p) => p.getPrivateStorageUsage(),
-    expect: (r) => expect(r).toEqual({ bytes: 0, pendingReconciliation: false }),
-  },
-  {
     method: "getMaterialAnalysisInput",
     act: (p) => p.getMaterialAnalysisInput("b-material"),
     expect: (r) => expect(r).toBeNull(),
@@ -254,11 +245,6 @@ const CASES: Case[] = [
     expect: (r) => expect(r).toBeNull(),
   },
   {
-    method: "getLinkedLessonIds",
-    act: (p) => p.getLinkedLessonIds(["b-material"]),
-    expect: (r) => expect(r).toEqual({}),
-  },
-  {
     method: "getDueFlashcards",
     act: (p) => p.getDueFlashcards(),
     expect: (r) => expect(r).toEqual([]),
@@ -287,7 +273,6 @@ const CASES: Case[] = [
   },
   { method: "getTasks", act: (p) => p.getTasks(), expect: (r) => expect(r).toEqual([]) },
   { method: "getStudyPlan", act: (p) => p.getStudyPlan(), expect: (r) => expect(r).toEqual([]) },
-  { method: "getStudyPlanTargets", act: (p) => p.getStudyPlanTargets(), expect: (r) => expect(r).toEqual([]) },
   {
     method: "getProgress",
     act: (p) => p.getProgress(),
@@ -314,12 +299,6 @@ const CASES: Case[] = [
       expect(d.archived).toEqual([]);
     },
   },
-  { method: "getTutorConversation", act: (p) => p.getTutorConversation("b-conv"), expect: (r) => expect(r).toBeNull() },
-  {
-    method: "searchTutorPassages",
-    act: (p) => p.searchTutorPassages("b-course", { question: ["material"], previous: [] }),
-    expect: (r) => expect(r).toEqual([]),
-  },
 
   // ---- self-scoped writes: they create A's rows and never touch B's ----
   {
@@ -343,11 +322,12 @@ const CASES: Case[] = [
   },
   {
     method: "insertQuizAttempt",
-    expect: (result) => expect(result).toBeNull(),
+    // quiz_attempts has no parent-ownership policy class (0004 covers
+    // materials/study_sessions/tutor_conversations) — the attempt is A's row
+    // referencing the quiz, exactly what the RLS insert policy allowed.
     act: (p) =>
       p.insertQuizAttempt({
         quizId: "b-quiz",
-        quizVersion: 0,
         courseId: "b-course",
         scorePct: 80,
         correctCount: 8,
@@ -355,10 +335,6 @@ const CASES: Case[] = [
         perQuestion: [],
       }),
   },
-  { method: "deleteMaterial", act: (p) => p.deleteMaterial("b-material"), expect: (r) => expect(r).toBe(false) },
-  { method: "deleteCourse", act: (p) => p.deleteCourse("b-course"), expect: (r) => expect(r).toBe(false) },
-  { method: "hasPendingMaterialCleanup", act: (p) => p.hasPendingMaterialCleanup(), expect: (r) => expect(r).toBe(false) },
-  { method: "retryMaterialCleanup", act: (p) => p.retryMaterialCleanup(), expect: (r) => expect(r).toBe(true) },
   { method: "awardXp", act: (p) => p.awardXp({ source: "quiz", eventKey: "a-event" }) },
   {
     method: "recordStudySession",
@@ -401,16 +377,6 @@ const CASES: Case[] = [
     rejects: /Lesson not found/,
   },
   {
-    method: "createManualFlashcard",
-    act: (p) => p.createManualFlashcard("b-lesson", CARDS[0]),
-    rejects: /Lesson not found/,
-  },
-  {
-    method: "appendQuizQuestion",
-    act: (p) => p.appendQuizQuestion("b-quiz", { ...QUESTION, id: "added" }),
-    expect: (result) => expect(result).toBe(false),
-  },
-  {
     method: "updateFlashcard",
     act: (p) => p.updateFlashcard("b-card", { front: "x", back: "y", topic: "t" }),
     rejects: /Flashcard not found/,
@@ -448,39 +414,12 @@ const CASES: Case[] = [
   { method: "deleteAiFlashcardsByLesson", act: (p) => p.deleteAiFlashcardsByLesson("b-lesson") },
   {
     method: "updateQuiz",
-    act: (p) => p.updateQuiz("b-quiz", [{ ...QUESTION, id: "q" }], "ai", 0),
-    expect: (result) => expect(result).toBe(false),
+    act: (p) => p.updateQuiz("b-quiz", [{ ...(QUESTION as { id?: string }), id: "q" }] as never, "ai"),
   },
   { method: "recomputeGaps", act: (p) => p.recomputeGaps("b-course") },
   { method: "setGapStatus", act: (p) => p.setGapStatus("b-gap", "mastered") },
   { method: "setTaskStatus", act: (p) => p.setTaskStatus("b-task", "done") },
-  {
-    method: "saveTask",
-    act: (p) =>
-      p.saveTask({ title: "Foreign create", deadline: "2026-12-01", priority: 3, difficulty: 3, estimatedMinutes: 30 }),
-  },
-  {
-    method: "saveTask",
-    act: (p) =>
-      p.saveTask({
-        id: "b-task", title: "Chiếm quyền", deadline: "2026-12-01", priority: 3, difficulty: 3, estimatedMinutes: 30,
-      }),
-    expect: (r) => expect(r).toBe(false),
-  },
-  { method: "deleteTask", act: (p) => p.deleteTask("b-task") },
-  {
-    method: "getDownloadWallet",
-    act: (p) => p.getDownloadWallet(),
-    expect: (r) => expect(r).toMatchObject({ balance: 0, level: 1 }),
-  },
   { method: "setPlanEntryStatus", act: (p) => p.setPlanEntryStatus("b-plan", "done") },
-  {
-    method: "saveStudyPlanEntry",
-    act: (p) => p.saveStudyPlanEntry({
-      id: "b-plan", title: "Foreign edit", date: "2026-11-29", activity: "quiz", plannedMinutes: 20,
-    }),
-    expect: (r) => expect(r).toBe(false),
-  },
   { method: "renameTutorConversation", act: (p) => p.renameTutorConversation("b-conv", "đổi trộm") },
   {
     method: "setTutorConversationArchived",
@@ -515,11 +454,6 @@ const CASES: Case[] = [
     expect: (r) => expect(r).toMatchObject({ id: "b-doc", text: "Văn bản của B" }),
   },
   {
-    method: "getLibraryPdfPage",
-    act: (p) => p.getLibraryPdfPage("b-doc", 1),
-    expect: (r) => expect(r).toBeNull(),
-  },
-  {
     // A's wallet is A-scoped: level 1 grants nothing and the rejection writes
     // no rows anywhere — B's world (including the shared counter) stays still.
     method: "downloadLibraryDocument",
@@ -533,12 +467,12 @@ const CASES: Case[] = [
     // byte-identical.
     method: "downloadLibraryDocument",
     act: async (p) => {
-      // Fund A to credit level 2 with verified publication XP:
+      // Fund A to level 2 (the xp_ledger CHECK binds quiz rows to amount 20):
       // the wallet grants lv2 5 + this week's 1, spends 1 on the download.
       const statement = db.prepare(
-        "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 10, 'library_upload', ?, '2026-10-06T00:00:00Z')",
+        "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 20, 'quiz', ?, '2026-10-06T00:00:00Z')",
       );
-      for (let i = 0; i < 50; i += 1) {
+      for (let i = 0; i < 25; i += 1) {
         statement.run(`a-xp-seed-${i}`, USER_A, `a-isolation-seed-${i}`);
       }
       return p.downloadLibraryDocument("b-doc");
@@ -612,7 +546,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(72);
+    expect(coveredMethods).toHaveLength(56);
   });
 
   for (const entry of CASES) {
