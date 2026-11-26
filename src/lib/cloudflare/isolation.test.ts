@@ -30,6 +30,7 @@ function client() {
 function seedBWorld() {
   const exec = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
   exec("insert into profiles (id, display_name) values (?, 'Bob')", USER_B);
+  exec("insert into material_cleanup (id, user_id, storage_path) values ('b-queued', ?, 'b/private')", USER_B);
   exec(
     "insert into courses (id, user_id, name, exam_date, created_at) values ('b-course', ?, 'B course', '2026-12-01T00:00:00Z', '2026-10-01T00:00:00Z')",
     USER_B,
@@ -122,6 +123,7 @@ function worldB(): Record<string, unknown> {
     "courses",
     "course_milestones",
     "materials",
+    "material_cleanup",
     "material_analyses",
     "lessons",
     "flashcards",
@@ -322,9 +324,7 @@ const CASES: Case[] = [
   },
   {
     method: "insertQuizAttempt",
-    // quiz_attempts has no parent-ownership policy class (0004 covers
-    // materials/study_sessions/tutor_conversations) — the attempt is A's row
-    // referencing the quiz, exactly what the RLS insert policy allowed.
+    rejects: /Quiz or course not found/,
     act: (p) =>
       p.insertQuizAttempt({
         quizId: "b-quiz",
@@ -335,6 +335,10 @@ const CASES: Case[] = [
         perQuestion: [],
       }),
   },
+  { method: "deleteMaterial", act: (p) => p.deleteMaterial("b-material"), expect: (r) => expect(r).toBe(false) },
+  { method: "deleteCourse", act: (p) => p.deleteCourse("b-course"), expect: (r) => expect(r).toBe(false) },
+  { method: "hasPendingMaterialCleanup", act: (p) => p.hasPendingMaterialCleanup(), expect: (r) => expect(r).toBe(false) },
+  { method: "retryMaterialCleanup", act: (p) => p.retryMaterialCleanup(), expect: (r) => expect(r).toBe(true) },
   { method: "awardXp", act: (p) => p.awardXp({ source: "quiz", eventKey: "a-event" }) },
   {
     method: "recordStudySession",
@@ -546,7 +550,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(56);
+    expect(coveredMethods).toHaveLength(60);
   });
 
   for (const entry of CASES) {

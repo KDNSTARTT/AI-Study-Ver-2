@@ -405,6 +405,7 @@ export interface TutorConversationRow {
   title: string;
   messages: TutorConversationTurn[] | null;
   archived_at: string | null;
+  read_only?: number;
   created_at: string;
   updated_at: string;
 }
@@ -417,6 +418,7 @@ export function toTutorConversation(row: TutorConversationRow): TutorConversatio
     messages: row.messages ?? [],
     // DB default null; the test harness omits unset columns
     archivedAt: row.archived_at ?? null,
+    ...(row.read_only === 1 ? { readOnly: true } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };

@@ -1150,6 +1150,37 @@ const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-prob": null,
 };
 
+const DEMO_MASTERY = new Map([
+  ["course-calc2", 72],
+  ["course-dsa", 48],
+  ["course-marx", 31],
+  ["course-prob", 55],
+]);
+
+function demoCourseProgress() {
+  return courses.flatMap(({ id, name, color }) => {
+    const percent = DEMO_MASTERY.get(id);
+    return percent === undefined ? [] : [{ courseId: id, name, color, percent }];
+  });
+}
+
+function removeMatching<T>(rows: T[], matches: (row: T) => boolean) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (matches(rows[i])) rows.splice(i, 1);
+  }
+}
+
+function removeMockMaterial(id: string) {
+  if (!materials.some((material) => material.id === id)) return false;
+  const linked = new Set(lessons.filter((lesson) => lesson.materialId === id).map((lesson) => lesson.id));
+  removeMatching(flashcards, (row) => Boolean(row.lessonId && linked.has(row.lessonId)));
+  removeMatching(quizzes, (row) => Boolean(row.lessonId && linked.has(row.lessonId)));
+  removeMatching(lessons, (row) => linked.has(row.id));
+  removeMatching(materials, (row) => row.id === id);
+  analyses.delete(id);
+  return true;
+}
+
 export const mockDataProvider: DataProvider = {
   async getProfile() {
     return derivedProfile();
@@ -1276,12 +1307,7 @@ export const mockDataProvider: DataProvider = {
       deadlines,
       nextMilestoneAt: schedule.nextDueAt,
       weeklyHours,
-      courseProgress: [
-        { courseId: "course-calc2", name: courses[0].name, color: "primary", percent: 72 },
-        { courseId: "course-dsa", name: courses[1].name, color: "amber", percent: 48 },
-        { courseId: "course-marx", name: courses[2].name, color: "green", percent: 31 },
-        { courseId: "course-prob", name: courses[3].name, color: "primary", percent: 55 },
-      ],
+      courseProgress: demoCourseProgress(),
       completion: { pct: completionPct, doneHours, plannedHours },
       streak: { current: profile.streakCurrent, longest: profile.streakLongest },
       xp: { total: profile.xp, thisWeek: profile.xpThisWeek },
@@ -1344,6 +1370,29 @@ export const mockDataProvider: DataProvider = {
   async getMaterials(courseId?: string) {
     return courseId ? materials.filter((m) => m.courseId === courseId) : materials;
   },
+
+  async deleteMaterial(id) { return removeMockMaterial(id); },
+
+  async deleteCourse(id) {
+    if (!courses.some((course) => course.id === id)) return false;
+    for (const material of materials.filter((row) => row.courseId === id)) removeMockMaterial(material.id);
+    removeMatching(courses, (row) => row.id === id);
+    removeMatching(flashcards, (row) => row.courseId === id);
+    removeMatching(quizzes, (row) => row.courseId === id);
+    removeMatching(knowledgeGaps, (row) => row.courseId === id);
+    for (const entry of [...tasks, ...studyPlan]) if (entry.courseId === id) entry.courseId = undefined;
+    for (const conversation of tutorConversations) {
+      if (conversation.courseId === id) {
+        conversation.courseId = null;
+        conversation.readOnly = true;
+        conversation.archivedAt ??= new Date().toISOString();
+      }
+    }
+    return true;
+  },
+
+  async hasPendingMaterialCleanup() { return false; },
+  async retryMaterialCleanup() { return true; },
 
   async getLesson(id: string) {
     const lesson = lessons.find((l) => l.id === id);
@@ -1671,12 +1720,7 @@ export const mockDataProvider: DataProvider = {
         { label: "Tuần 4", pct: 42 },
         { label: "Tuần 5", pct: 47 },
       ],
-      courseMastery: [
-        { courseId: "course-calc2", name: courses[0].name, color: "primary", percent: 72 },
-        { courseId: "course-dsa", name: courses[1].name, color: "amber", percent: 48 },
-        { courseId: "course-marx", name: courses[2].name, color: "green", percent: 31 },
-        { courseId: "course-prob", name: courses[3].name, color: "primary", percent: 55 },
-      ],
+      courseMastery: demoCourseProgress(),
       gaps: knowledgeGaps,
       recentSessions: studySessions,
     };
@@ -1727,6 +1771,7 @@ export const mockDataProvider: DataProvider = {
   ): Promise<TutorConversation> {
     const conversation = tutorConversations.find((c) => c.id === conversationId);
     if (!conversation) throw new Error(`Tutor conversation not found: ${conversationId}`);
+    if (conversation.readOnly) throw new Error("Tutor conversation is read-only");
     conversation.messages = [...conversation.messages, ...turns];
     // sending a message in an archived conversation reactivates it
     conversation.archivedAt = null;
@@ -1738,7 +1783,7 @@ export const mockDataProvider: DataProvider = {
 
   async renameTutorConversation(conversationId: string, title: string): Promise<void> {
     const conversation = tutorConversations.find((c) => c.id === conversationId);
-    if (!conversation) return;
+    if (!conversation || conversation.readOnly) return;
     conversation.title = title;
     conversation.updatedAt = new Date().toISOString();
     tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
@@ -1747,7 +1792,7 @@ export const mockDataProvider: DataProvider = {
 
   async setTutorConversationArchived(conversationId: string, archived: boolean): Promise<void> {
     const conversation = tutorConversations.find((c) => c.id === conversationId);
-    if (!conversation) return;
+    if (!conversation || conversation.readOnly) return;
     conversation.archivedAt = archived ? new Date().toISOString() : null;
     conversation.updatedAt = new Date().toISOString();
     tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
@@ -1755,7 +1800,7 @@ export const mockDataProvider: DataProvider = {
   },
 
   async deleteTutorConversation(conversationId: string): Promise<void> {
-    const idx = tutorConversations.findIndex((c) => c.id === conversationId);
+    const idx = tutorConversations.findIndex((c) => c.id === conversationId && !c.readOnly);
     if (idx >= 0) tutorConversations.splice(idx, 1);
   },
 

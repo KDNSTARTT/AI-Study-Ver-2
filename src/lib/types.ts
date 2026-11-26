@@ -420,6 +420,7 @@ export interface TutorConversation {
   id: string;
   /** null when the parent course was deleted — history survives the course */
   courseId: string | null;
+  readOnly?: boolean;
   title: string;
   messages: TutorConversationTurn[];
   /** null while the conversation is active; archived conversations are exempt from the cap */

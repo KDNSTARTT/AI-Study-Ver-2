@@ -155,6 +155,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "meta",
   ],
   xp_ledger: ["id", "user_id", "amount", "source", "description", "awarded_at"],
+  material_cleanup: ["id", "user_id", "storage_path", "completed_at"],
   tutor_conversations: [
     "id",
     "user_id",
@@ -164,6 +165,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "archived_at",
     "created_at",
     "updated_at",
+    "read_only",
   ],
   schools: ["id", "name", "short_name"],
   subjects: ["id", "name"],
@@ -190,6 +192,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
 };
 
 const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
+  material_cleanup_pending_idx: { table: "material_cleanup", unique: false },
   course_milestones_owner_course_due: { table: "course_milestones", unique: false },
   users_email_uniq: { table: "users", unique: true },
   auth_sessions_token_hash_uniq: { table: "auth_sessions", unique: true },
@@ -257,7 +260,7 @@ describe("cloudflare/d1/schema.sql", () => {
     expect(() => freshDb()).not.toThrow();
   });
 
-  it("creates exactly the 25 tables with their exact columns", () => {
+  it("creates the expected tables with their exact columns", () => {
     const db = freshDb();
     const tables = (
       db

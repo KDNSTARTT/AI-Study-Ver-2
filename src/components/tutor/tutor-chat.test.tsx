@@ -12,8 +12,7 @@ const { refresh, sendTutorMessageAction, renameTutorConversationAction, setTutor
   }));
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string, values?: { page: number }) =>
-    key === "sourcePage" ? `page ${values?.page}` : key,
+  useTranslations: () => (key: string) => key,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -43,11 +42,7 @@ const CONVERSATIONS: TutorConversationList = {
       title: "Hội thoại một",
       messages: [
         { role: "user", content: "câu 1", at: "2026-10-11T01:00:00.000Z" },
-        {
-          role: "assistant", content: "trả lời 1", at: "2026-10-11T01:00:01.000Z",
-          sources: [{ materialId: "pdf", materialName: "Course slides", page: 4 },
-            { materialId: "legacy", materialName: "Legacy notes", page: null }],
-        },
+        { role: "assistant", content: "trả lời 1", at: "2026-10-11T01:00:01.000Z" },
       ],
       archivedAt: null,
       createdAt: "2026-10-11T01:00:00.000Z",
@@ -128,8 +123,6 @@ describe("TutorChat conversation history", () => {
 
     expect(screen.getByText("câu 1")).toBeTruthy();
     expect(screen.getByText("trả lời 1")).toBeTruthy();
-    const sources = screen.getAllByRole("listitem").filter((item) => item.parentElement?.tagName === "OL");
-    expect(sources.map((item) => item.textContent)).toEqual(["Course slides (page 4)", "Legacy notes"]);
     // the suggestion chips belong to the fresh state, not a loaded conversation
     expect(screen.queryByText("suggest1")).toBeNull();
   });
@@ -160,17 +153,6 @@ describe("TutorChat conversation history", () => {
       ),
     );
     expect(refresh).toHaveBeenCalled();
-  });
-
-  it("shows the evidence notice before an unsupported answer", async () => {
-    sendTutorMessageAction.mockResolvedValue({ ok: true, reply: "general answer", noEvidence: true, conversationId: "conv-1" });
-    render(<TutorChat courses={COURSES} conversations={CONVERSATIONS} />);
-    fireEvent.change(screen.getByPlaceholderText("placeholder"), { target: { value: "unsupported question" } });
-    fireEvent.click(screen.getByRole("button", { name: "send" }));
-
-    const reply = await screen.findByText("general answer");
-    expect(reply.previousElementSibling?.textContent).toBe("noEvidence");
-    expect(screen.queryByText("sources")).toBeNull();
   });
 
   it("sends without a conversation id in the fresh state (the server creates one)", async () => {

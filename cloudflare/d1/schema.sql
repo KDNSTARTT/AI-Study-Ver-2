@@ -303,8 +303,8 @@ create index quizzes_lesson_id_idx on quizzes (lesson_id);
 create table quiz_attempts (
   id text primary key,
   user_id text not null,
-  quiz_id text not null references quizzes (id) on delete cascade,
-  course_id text not null references courses (id) on delete cascade,
+  quiz_id text not null,
+  course_id text not null,
   score_pct real not null,
   correct_count integer not null,
   total_count integer not null,
@@ -379,7 +379,7 @@ create index study_plan_entries_user_date_idx on study_plan_entries (user_id, da
 create table study_sessions (
   id text primary key,
   user_id text not null,
-  course_id text references courses (id) on delete set null,
+  course_id text,
   kind text not null check (kind in ('lesson', 'quiz', 'flashcards', 'review', 'minigame')),
   started_at text not null,
   minutes integer not null default 0,
@@ -437,10 +437,19 @@ create table tutor_conversations (
   messages text not null default '[]',
   archived_at text,
   created_at text not null,
-  updated_at text not null
+  updated_at text not null,
+  read_only integer not null default 0 check (read_only in (0, 1))
 );
 
 create index tutor_conversations_user_updated_idx on tutor_conversations (user_id, updated_at desc);
+
+create table material_cleanup (
+  id text primary key,
+  user_id text not null,
+  storage_path text not null,
+  completed_at text
+);
+create index material_cleanup_pending_idx on material_cleanup (user_id, id) where completed_at is null;
 
 -- ============================================================ phase 9c library
 --

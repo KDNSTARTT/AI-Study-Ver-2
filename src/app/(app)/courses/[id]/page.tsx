@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import MaterialRow from "@/components/materials/material-row";
+import DeleteContentButton from "@/components/materials/delete-content-button";
 import MilestonesPanel from "@/components/courses/milestones-panel";
 import PasteTextDialog from "@/components/materials/paste-text-dialog";
 import UploadMaterialDialog from "@/components/materials/upload-material-dialog";
@@ -89,6 +90,7 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
             </div>
             <p className="text-muted mt-0.5 text-[13px] font-semibold">{course.description}</p>
           </div>
+          <DeleteContentButton kind="course" id={course.id} name={course.name} />
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">

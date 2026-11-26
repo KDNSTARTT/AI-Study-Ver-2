@@ -109,6 +109,20 @@
     "plannedEntryDetail": "Theo kế hoạch tuần này.",
     "plannedEntryMeta": "Khoảng {minutes} phút"
   },
+  "deletion": {
+    "delete_material": "Xóa tài liệu",
+    "delete_course": "Xóa môn học",
+    "details_material": "Xóa “{name}” cùng các phân tích, bài học, thẻ ghi nhớ và quiz liên quan? Kết quả quiz, phiên học và XP vẫn được giữ.",
+    "details_course": "Xóa “{name}” cùng các mốc, tài liệu, phân tích, bài học, thẻ ghi nhớ và quiz? Công việc và mục kế hoạch học vẫn được giữ và sẽ bỏ liên kết với môn. Kết quả quiz, phiên học và XP vẫn được giữ. Hội thoại Tutor chuyển sang chỉ đọc.",
+    "cancel": "Hủy",
+    "confirm": "Xác nhận xóa",
+    "deleting": "Đang xóa…",
+    "failed": "Không xóa được mục này. Hãy tải lại trang và thử lại.",
+    "cleanupPending": "Một số tệp đã xóa vẫn đang chờ dọn khỏi kho lưu trữ.",
+    "cleanupRemaining": "Một số tệp vẫn đang chờ dọn. Bạn có thể thử lại.",
+    "retry": "Thử dọn tệp lại",
+    "cleaning": "Đang dọn tệp…"
+  },
   "courses": {
     "title": "Môn học",
     "subtitle": "Các môn bạn đang ôn trong học kỳ này.",
@@ -524,6 +538,7 @@
     "suggestedSubjectHint": "AI gợi ý môn: {subject}"
   },
   "tutor": {
+    "readOnly": "Hội thoại này chỉ đọc. Hãy tạo hội thoại mới để hỏi về môn khác.",
     "title": "Trợ lý AI",
     "subtitle": "Hỏi đáp dựa trên tài liệu môn học của bạn.",
     "courseLabel": "Môn học",

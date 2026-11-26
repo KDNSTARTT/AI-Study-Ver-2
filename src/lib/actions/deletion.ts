@@ -20,7 +20,6 @@ export async function retryMaterialCleanupAction(): Promise<boolean> {
   try {
     const complete = await getDataProvider().retryMaterialCleanup();
     revalidatePath("/materials");
-    revalidatePath("/account");
     return complete;
   } catch {
     return false;

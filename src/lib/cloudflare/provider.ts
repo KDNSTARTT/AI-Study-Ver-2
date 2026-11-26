@@ -58,7 +58,6 @@ import {
   toStudySession,
   toSubject,
   toTask,
-  toTutorConversation,
   type CourseRow,
   type CourseMilestoneRow,
   type D1LessonRow,
@@ -77,11 +76,11 @@ import {
   type StudySessionRow,
   type SubjectRow,
   type TaskRow,
-  type TutorConversationRow,
 } from "./mappers";
 import type { D1Client } from "./d1-client";
 import { r2Env } from "./config";
 import { R2Client } from "./r2-client";
+import { cleanMaterialFiles, deleteStudyContent, hasPendingMaterialFiles } from "./deletion";
 import type {
   Course,
   CourseDetail,
@@ -185,6 +184,7 @@ export interface D1SessionUser {
 export interface D1DataProviderDeps {
   client: D1Client;
   resolveUser: () => Promise<D1SessionUser>;
+  deleteMaterialFile?: (path: string) => Promise<void>;
   /**
    * Uploads the material file to the R2 bucket while its row lives in D1.
    * Defaults to the real bucket; tests inject a stub.
@@ -254,6 +254,10 @@ type ImplementedMethods = Pick<
   | "getCourses"
   | "getCourse"
   | "getMaterials"
+  | "deleteMaterial"
+  | "deleteCourse"
+  | "hasPendingMaterialCleanup"
+  | "retryMaterialCleanup"
   | "getMaterialAnalysisInput"
   | "getMaterialAnalyses"
   | "upsertAnalysis"
@@ -314,6 +318,11 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
   const createPresignedGetUrl =
     deps.createPresignedGetUrl ?? defaultPresignedGetUrl;
   const now = deps.now ?? (() => new Date());
+  const deleteMaterialFile = deps.deleteMaterialFile ?? (async (path: string) => {
+    const env = r2Env();
+    if (!env) throw new Error("R2 storage is not configured");
+    await new R2Client(env).delete(path);
+  });
 
   // One resolution per provider instance (actions construct per request,
   // matching the supabase provider's per-call getUser); never caller input.
@@ -330,6 +339,20 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
 
   async function all<T>(sql: string, params: unknown[]): Promise<T[]> {
     return deps.client.query<T>(sql, params);
+  }
+
+  async function deleteOwnedContent(target: "courses" | "materials", id: string) {
+    const { userId } = await user();
+    const deleted = await deleteStudyContent(deps.client, userId, target, id);
+    if (deleted) {
+      try {
+        await cleanMaterialFiles(deps.client, userId, deleteMaterialFile);
+      } catch {
+        // D1 has committed. The queue survives and can be retried.
+        console.error("Could not process the private material cleanup queue");
+      }
+    }
+    return deleted;
   }
 
   async function loadCourses(userId: string): Promise<Course[]> {
@@ -662,6 +685,15 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         courseId ? [userId, courseId] : [userId],
       );
       return data.map(toMaterial);
+    },
+
+    deleteMaterial(id) { return deleteOwnedContent("materials", id); },
+    deleteCourse(id) { return deleteOwnedContent("courses", id); },
+    async hasPendingMaterialCleanup() {
+      return hasPendingMaterialFiles(deps.client, (await user()).userId);
+    },
+    async retryMaterialCleanup() {
+      return cleanMaterialFiles(deps.client, (await user()).userId, deleteMaterialFile);
     },
 
     async getMaterialAnalysisInput(
@@ -1008,7 +1040,15 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
             userId,
           ],
         );
-        if (!row) throw new Error("createMaterial failed");
+        if (!row) {
+          // A concurrent delete removed the seed before the upload completed.
+          // Its batch could not see this key, so queue it after the PUT.
+          await deps.client.query(
+            "insert into material_cleanup (id, user_id, storage_path) values (?, ?, ?) on conflict(id) do nothing",
+            [seed.id, userId, storagePath],
+          );
+          throw new Error("createMaterial failed");
+        }
         return toMaterial(row);
       }
       const row = await one<MaterialRow>(
@@ -1264,21 +1304,23 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       const { userId } = await user();
       const row = await one<D1QuizAttemptRow>(
         `insert into quiz_attempts (id, user_id, quiz_id, course_id, score_pct, correct_count, total_count, per_question, completed_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         select ?, q.user_id, q.id, q.course_id, ?, ?, ?, ?, ?
+         from quizzes q join courses c on c.id = q.course_id and c.user_id = q.user_id
+         where q.id = ? and q.course_id = ? and q.user_id = ?
          returning *`,
         [
           randomUUID(),
-          userId,
-          input.quizId,
-          input.courseId,
           input.scorePct,
           input.correctCount,
           input.totalCount,
           JSON.stringify(input.perQuestion),
           new Date().toISOString(),
+          input.quizId,
+          input.courseId,
+          userId,
         ],
       );
-      if (!row) throw new Error("insertQuizAttempt failed");
+      if (!row) throw new Error("Quiz or course not found for attempt");
       return toD1QuizAttempt(row);
     },
 
@@ -1365,22 +1407,15 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       const { userId } = await user();
       const minutes = minutesFromElapsed(input.elapsedMs);
       const startedAt = new Date(Date.now() - minutes * 60_000).toISOString();
-      // 0004 parent-ownership probe (RLS replacement) — course_id is
-      // caller-supplied; null passes wherever the column is nullable.
-      if (input.courseId) {
-        const parent = await one<{ id: string }>(
-          "select id from courses where id = ? and user_id = ?",
-          [input.courseId, userId],
-        );
-        if (!parent) throw new Error(`Parent course not found: ${input.courseId}`);
-      }
+      const courseId = input.courseId ?? null;
       const row = await one<StudySessionRow>(
         `insert into study_sessions (id, user_id, course_id, kind, started_at, minutes)
-         values (?, ?, ?, ?, ?, ?)
+         select ?, ?, ?, ?, ?, ?
+         where ? is null or exists (select 1 from courses where id = ? and user_id = ?)
          returning *`,
-        [randomUUID(), userId, input.courseId ?? null, input.kind, startedAt, minutes],
+        [randomUUID(), userId, courseId, input.kind, startedAt, minutes, courseId, courseId, userId],
       );
-      if (!row) throw new Error("recordStudySession failed");
+      if (!row) throw new Error(`Parent course not found: ${courseId}`);
       return toStudySession(row);
     },
 
@@ -1407,7 +1442,9 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           [userId],
         ),
         all<{ quiz_id: string; score_pct: number; completed_at: string }>(
-          "select quiz_id, score_pct, completed_at from quiz_attempts where user_id = ?",
+          `select a.quiz_id, a.score_pct, a.completed_at from quiz_attempts a
+           join quizzes q on q.id = a.quiz_id and q.user_id = a.user_id and q.course_id = a.course_id
+           where a.user_id = ?`,
           [userId],
         ),
         all<{ id: string; name: string }>("select id, name from courses where user_id = ?", [
@@ -1648,11 +1685,11 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
 
     async getTutorConversations(): Promise<TutorConversationList> {
       const { userId } = await user();
-      const data = await all<TutorConversationRow>(
+      const data = await all<D1TutorConversationRow>(
         "select * from tutor_conversations where user_id = ? order by updated_at desc",
         [userId],
       );
-      const conversations = data.map(toTutorConversation);
+      const conversations = data.map(toD1TutorConversation);
       return {
         active: conversations.filter((c) => c.archivedAt === null),
         archived: conversations.filter((c) => c.archivedAt !== null),
@@ -1668,51 +1705,32 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       // The 0005 messages-shape CHECK is provider code here (see
       // assertTutorMessagesShape); the 1..200 title cap stayed in the schema.
       assertTutorMessagesShape(input.messages);
-      // 0004/0005 parent-ownership probe (RLS replacement) — course_id is
-      // caller-supplied; null passes wherever the column is nullable.
-      if (input.courseId) {
-        const parent = await one<{ id: string }>(
-          "select id from courses where id = ? and user_id = ?",
-          [input.courseId, userId],
-        );
-        if (!parent) throw new Error(`Parent course not found: ${input.courseId}`);
-      }
-      // Sliding-window cap: making room for the new conversation prunes the
-      // OLDEST ACTIVE rows; archived ones are exempt (that is the whole
-      // point of archiving). Single-user pilot scale — no transaction needed.
-      const activeRows = await all<{ id: string }>(
-        "select id from tutor_conversations where user_id = ? and archived_at is null order by updated_at asc",
-        [userId],
-      );
-      const overflow = activeRows.length + 1 - TUTOR_CONVERSATION_CAP;
-      if (overflow > 0) {
-        const doomed = activeRows.slice(0, overflow).map((r) => r.id);
-        await deps.client.query(
-          `delete from tutor_conversations where user_id = ? and id in (${doomed
-            .map(() => "?")
-            .join(", ")})`,
-          [userId, ...doomed],
-        );
-      }
-      // The D1 schema drops now() defaults, so both timestamps are written
-      // here (the supabase insert leaned on the DB defaults).
-      const now = new Date().toISOString();
-      const row = await one<D1TutorConversationRow>(
-        `insert into tutor_conversations (id, user_id, course_id, title, messages, created_at, updated_at)
-         values (?, ?, ?, ?, ?, ?, ?)
-         returning *`,
-        [
-          randomUUID(),
-          userId,
-          input.courseId ?? null,
-          input.title,
-          JSON.stringify(input.messages),
-          now,
-          now,
-        ],
-      );
-      if (!row) throw new Error("createTutorConversation failed");
-      return toD1TutorConversation(row);
+      const id = randomUUID();
+      const courseId = input.courseId;
+      const timestamp = now().toISOString();
+      // Insert and prune in the same batch. The insert also checks ownership
+      // so a concurrent course deletion cannot prune another course's history.
+      const [[row]] = await deps.client.batch([
+        {
+          sql: `insert into tutor_conversations (id, user_id, course_id, title, messages, created_at, updated_at)
+                select ?, ?, ?, ?, ?, ?, ?
+                where ? is null or exists (select 1 from courses where id = ? and user_id = ?)
+                returning *`,
+          params: [id, userId, courseId, input.title, JSON.stringify(input.messages), timestamp, timestamp, courseId, courseId, userId],
+        },
+        {
+          sql: `delete from tutor_conversations
+                where user_id = ? and exists (select 1 from tutor_conversations where user_id = ? and id = ?)
+                and id in (
+                  select id from tutor_conversations
+                  where user_id = ? and id <> ? and archived_at is null and read_only = 0
+                  order by updated_at desc, id desc limit -1 offset ?
+                )`,
+          params: [userId, userId, id, userId, id, TUTOR_CONVERSATION_CAP - 1],
+        },
+      ]);
+      if (!row) throw new Error(`Parent course not found: ${courseId}`);
+      return toD1TutorConversation(row as D1TutorConversationRow);
     },
 
     async appendTutorTurn(
@@ -1727,6 +1745,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         [conversationId, userId],
       );
       if (!current) throw new Error(`Tutor conversation not found: ${conversationId}`);
+      if (current.read_only) throw new Error("Tutor conversation is read-only");
       const merged = [...toD1TutorConversation(current).messages, ...turns];
       assertTutorMessagesShape(merged);
       // Parity (task 6 audit note): the 10-active cap is enforced only at
@@ -1735,18 +1754,18 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       const row = await one<D1TutorConversationRow>(
         `update tutor_conversations
          set messages = ?, archived_at = null, updated_at = ?
-         where id = ? and user_id = ?
+         where id = ? and user_id = ? and read_only = 0
          returning *`,
         [JSON.stringify(merged), new Date().toISOString(), conversationId, userId],
       );
-      if (!row) throw new Error("appendTutorTurn failed");
+      if (!row) throw new Error("Tutor conversation is missing or read-only");
       return toD1TutorConversation(row);
     },
 
     async renameTutorConversation(conversationId: string, title: string): Promise<void> {
       const { userId } = await user();
       await deps.client.query(
-        "update tutor_conversations set title = ?, updated_at = ? where id = ? and user_id = ?",
+        "update tutor_conversations set title = ?, updated_at = ? where id = ? and user_id = ? and read_only = 0",
         [title, new Date().toISOString(), conversationId, userId],
       );
     },
@@ -1757,7 +1776,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     ): Promise<void> {
       const { userId } = await user();
       await deps.client.query(
-        "update tutor_conversations set archived_at = ?, updated_at = ? where id = ? and user_id = ?",
+        "update tutor_conversations set archived_at = ?, updated_at = ? where id = ? and user_id = ? and read_only = 0",
         [archived ? new Date().toISOString() : null, new Date().toISOString(), conversationId, userId],
       );
     },
@@ -1765,7 +1784,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     async deleteTutorConversation(conversationId: string): Promise<void> {
       const { userId } = await user();
       await deps.client.query(
-        "delete from tutor_conversations where id = ? and user_id = ?",
+        "delete from tutor_conversations where id = ? and user_id = ? and read_only = 0",
         [conversationId, userId],
       );
     },

@@ -96,7 +96,7 @@ export default function TutorChat({
     setError(null);
     setActionError(false);
     setActiveId(conversation.id);
-    setHistory(conversation.messages);
+    setHistory(conversation.messages.map(({ role, content }) => ({ role, content })));
     if (conversation.courseId) setCourseId(conversation.courseId);
   }
 
@@ -122,11 +122,10 @@ export default function TutorChat({
         courseId,
         message,
         conversationId: activeId ?? undefined,
+        history: nextHistory.slice(0, -1),
       });
       if (result.ok) {
-        setHistory([...nextHistory, {
-          role: "assistant", content: result.reply, sources: result.sources, noEvidence: result.noEvidence,
-        }]);
+        setHistory([...nextHistory, { role: "assistant", content: result.reply }]);
         // null means the history write failed; the reply still stands and the
         // next send retries as a new conversation
         if (result.conversationId) setActiveId(result.conversationId);
@@ -410,20 +409,7 @@ export default function TutorChat({
                   : "bg-surface-2 text-ink-2 self-start"
               }`}
             >
-              {turn.noEvidence && <p className="text-muted mb-2 font-semibold">{t("noEvidence")}</p>}
-              <p>{turn.content}</p>
-              {!!turn.sources?.length && (
-                <div className="border-border mt-2 border-t pt-2 text-[12.5px] whitespace-normal">
-                  <p className="text-muted font-bold">{t("sources")}</p>
-                  <ol className="list-decimal pl-5">
-                    {turn.sources.map(({ materialId, materialName, page }) => (
-                      <li key={`${materialId}:${page}`} className="wrap-anywhere">
-                        {materialName}{page !== null && ` (${t("sourcePage", { page })})`}
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              )}
+              {turn.content}
             </div>
           ))}
           {sending && (

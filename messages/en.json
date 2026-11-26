@@ -109,6 +109,20 @@
     "plannedEntryDetail": "On this week's plan.",
     "plannedEntryMeta": "About {minutes} minutes"
   },
+  "deletion": {
+    "delete_material": "Delete material",
+    "delete_course": "Delete course",
+    "details_material": "Delete “{name}” and its linked analyses, lessons, flashcards and quizzes? Quiz results, study sessions and XP are kept.",
+    "details_course": "Delete “{name}” and its milestones, materials, analyses, lessons, flashcards and quizzes? Tasks and study plan items are kept and unlinked. Quiz results, study sessions and XP are kept. Tutor conversations become read-only.",
+    "cancel": "Cancel",
+    "confirm": "Confirm deletion",
+    "deleting": "Deleting…",
+    "failed": "The item could not be deleted. Refresh the page and try again.",
+    "cleanupPending": "Some deleted files still need to be removed from storage.",
+    "cleanupRemaining": "Some files remain queued. You can retry cleanup.",
+    "retry": "Retry file cleanup",
+    "cleaning": "Cleaning up…"
+  },
   "courses": {
     "title": "Courses",
     "subtitle": "The courses you are studying this term.",
@@ -524,6 +538,7 @@
     "suggestedSubjectHint": "AI-suggested subject: {subject}"
   },
   "tutor": {
+    "readOnly": "This conversation is read-only. Start a new conversation to ask about another course.",
     "title": "AI Tutor",
     "subtitle": "Ask questions grounded in your course materials.",
     "courseLabel": "Course",

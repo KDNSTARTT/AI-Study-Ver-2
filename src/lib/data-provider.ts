@@ -109,6 +109,10 @@ export interface DataProvider {
   getCourse(id: string): Promise<CourseDetail>;
   /** omit courseId to get all materials (Materials screen) */
   getMaterials(courseId?: string): Promise<Material[]>;
+  deleteMaterial(id: string): Promise<boolean>;
+  deleteCourse(id: string): Promise<boolean>;
+  hasPendingMaterialCleanup(): Promise<boolean>;
+  retryMaterialCleanup(): Promise<boolean>;
   /** AI analysis input for one material; null when the material does not exist */
   getMaterialAnalysisInput(
     materialId: string,
