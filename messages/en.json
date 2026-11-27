@@ -551,6 +551,9 @@
     "suggestedSubjectHint": "AI-suggested subject: {subject}"
   },
   "tutor": {
+    "sources": "Sources",
+    "sourcePage": "page {page, number}",
+    "noEvidence": "The course materials do not provide evidence for this answer.",
     "readOnly": "This conversation is read-only. Start a new conversation to ask about another course.",
     "title": "AI Tutor",
     "subtitle": "Ask questions grounded in your course materials.",

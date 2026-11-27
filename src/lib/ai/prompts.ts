@@ -1,5 +1,5 @@
 // One prompt builder per AI content type. Prompts carry no user identity;
-// content language follows the material by default, and the
+// content language follows the material text (see the plan decision), and the
 // meta rules (JSON shape, repair behavior) live in src/lib/ai/chat.ts.
 
 import { sampleText, type ChatTextTurn } from "./chat";
@@ -59,16 +59,11 @@ export interface LessonOutline {
   sections: { heading: string; keyPoints: string[] }[];
 }
 
-interface PracticePromptOptions {
-  topic?: string;
-  generateInVietnamese?: boolean;
-}
-
 /** Flashcards come from the analysis plus the lesson outline (plan decision), keeping prompts small. */
 export function buildFlashcardsMessages(
   analysis: AnalysisResult,
   lesson: LessonOutline,
-  options?: PracticePromptOptions,
+  options?: { topic?: string },
 ): {
   system: string;
   user: string;
@@ -93,14 +88,10 @@ export function buildFlashcardsMessages(
       '- "cards": array of 12-20 flashcard objects, each with:',
       '  - "front": a question or a term to recall,',
       '  - "back": the answer in 1-3 sentences,',
-      options?.generateInVietnamese
-        ? '  - "topic": a Vietnamese label for the matching lesson section. Translate its heading if it is in another language.'
-        : '  - "topic": the lesson section heading the card belongs to.',
+      '  - "topic": the lesson section heading the card belongs to.',
       "Cover every section of the lesson; base every card on the provided analysis and do not invent facts beyond it.",
       "Do not repeat the same question; vary the cards across sections.",
-      options?.generateInVietnamese
-        ? "Write front, back and topic in natural Vietnamese, even if the analysis is in another language. Preserve formulas, notation and proper names where appropriate."
-        : "Write every value in the same language as the analysis content.",
+      "Write every value in the same language as the analysis content.",
       ...scope,
     ].join("\n"),
     user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,
@@ -111,7 +102,7 @@ export function buildFlashcardsMessages(
 export function buildQuizMessages(
   analysis: AnalysisResult,
   lesson: LessonOutline,
-  options?: PracticePromptOptions,
+  options?: { topic?: string },
 ): {
   system: string;
   user: string;
@@ -137,14 +128,7 @@ export function buildQuizMessages(
       '  - {"type": "true_false", "prompt": statement to judge, "answer": true or false, "explanation", "topic"}',
       '  - {"type": "fill", "prompt": statement with ___ for the blank, "acceptedAnswers": array of 1-4 acceptable answers, "explanation", "topic"}',
       "Use each of the three types at least once when the material allows; base every question on the provided analysis and outline and do not invent facts beyond them.",
-      ...(options?.generateInVietnamese
-        ? [
-            "Write the title, each prompt, all options, every explanation and the topic in natural Vietnamese, even if the analysis is in another language.",
-            "For mcq, answerIndex is the zero-based position of the correct option in the generated options.",
-            "For true_false, answer must be a JSON boolean.",
-            "For fill, acceptedAnswers must include the intended Vietnamese answer and equivalent Vietnamese spellings or terms where valid. Preserve formulas, notation and proper names where appropriate.",
-          ]
-        : ["Write every value in the same language as the analysis content."]),
+      "Write every value in the same language as the analysis content.",
       ...scope,
     ].join("\n"),
     user: `Analysis:\n${JSON.stringify(analysis, null, 2)}\n\nLesson outline:\n${JSON.stringify(lesson, null, 2)}`,

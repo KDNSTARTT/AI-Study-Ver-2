@@ -81,6 +81,7 @@ import type { D1Client } from "./d1-client";
 import { r2Env } from "./config";
 import { R2Client } from "./r2-client";
 import { cleanMaterialFiles, deleteStudyContent, hasPendingMaterialFiles } from "./deletion";
+import { indexSavedTutorMaterial, searchTutorPassages } from "./tutor-passages";
 import type {
   Course,
   CourseDetail,
@@ -300,6 +301,8 @@ type ImplementedMethods = Pick<
   | "setPlanEntryStatus"
   | "getProgress"
   | "getTutorConversations"
+  | "getTutorConversation"
+  | "searchTutorPassages"
   | "createTutorConversation"
   | "appendTutorTurn"
   | "renameTutorConversation"
@@ -984,6 +987,19 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
 
     async createMaterial(input: MaterialInput) {
       const { userId } = await user();
+      const pdfPageStarts = input.type === "pdf" && input.pdfPageStarts
+        ? JSON.stringify(input.pdfPageStarts)
+        : null;
+      async function indexSavedMaterial(row: MaterialRow) {
+        if (!row.raw_text?.trim()) return;
+        try {
+          await indexSavedTutorMaterial(deps.client, userId, input.courseId, row.id);
+        } catch {
+          // Text and physical page positions are saved. The next Tutor
+          // search retries the transaction and builds the missing index.
+          console.error("Tutor material indexing failed; search will retry");
+        }
+      }
       // Text already extracted upstream; extraction failures land
       // here as { extractionError } so the row records what went
       // wrong instead of silently losing the upload.
@@ -1030,7 +1046,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         }
         const row = await one<MaterialRow>(
           `update materials
-           set status = 'pending', error_message = null, storage_path = ?, raw_text = ?, pages = ?, word_count = ?
+           set status = 'pending', error_message = null, storage_path = ?, raw_text = ?, pages = ?, word_count = ?, tutor_pdf_page_starts = ?
            where id = ? and user_id = ?
            returning *`,
           [
@@ -1038,6 +1054,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
             input.text ?? null,
             input.pages ?? null,
             input.wordCount ?? null,
+            pdfPageStarts,
             seed.id,
             userId,
           ],
@@ -1051,12 +1068,13 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           );
           throw new Error("createMaterial failed");
         }
+        await indexSavedMaterial(row);
         return toMaterial(row);
       }
       const row = await one<MaterialRow>(
         `insert into materials
-           (id, user_id, course_id, name, type, status, storage_path, raw_text, pages, word_count, error_message, uploaded_at)
-         values (?, ?, ?, ?, ?, ?, null, ?, ?, ?, ?, ?)
+           (id, user_id, course_id, name, type, status, storage_path, raw_text, pages, word_count, error_message, uploaded_at, tutor_pdf_page_starts)
+         values (?, ?, ?, ?, ?, ?, null, ?, ?, ?, ?, ?, ?)
          returning *`,
         [
           randomUUID(),
@@ -1070,9 +1088,11 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           input.wordCount ?? null,
           input.extractionError ?? null,
           new Date().toISOString(),
+          pdfPageStarts,
         ],
       );
       if (!row) throw new Error("createMaterial failed");
+      await indexSavedMaterial(row);
       return toMaterial(row);
     },
 
@@ -1731,6 +1751,20 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         active: conversations.filter((c) => c.archivedAt === null),
         archived: conversations.filter((c) => c.archivedAt !== null),
       };
+    },
+
+    async getTutorConversation(id) {
+      const { userId } = await user();
+      const row = await one<D1TutorConversationRow>(
+        "select * from tutor_conversations where id = ? and user_id = ?",
+        [id, userId],
+      );
+      return row ? toD1TutorConversation(row) : null;
+    },
+
+    async searchTutorPassages(courseId, query) {
+      const { userId } = await user();
+      return searchTutorPassages(deps.client, userId, courseId, query);
     },
 
     async createTutorConversation(input: {

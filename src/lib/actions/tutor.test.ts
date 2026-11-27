@@ -13,7 +13,8 @@ const {
   getCourse,
   getMaterials,
   getMaterialAnalyses,
-  getTutorConversations,
+  getTutorConversation,
+  searchTutorPassages,
   createTutorConversation,
   appendTutorTurn,
   renameTutorConversation,
@@ -29,7 +30,8 @@ const {
   getCourse: vi.fn(),
   getMaterials: vi.fn(),
   getMaterialAnalyses: vi.fn(),
-  getTutorConversations: vi.fn(),
+  getTutorConversation: vi.fn(),
+  searchTutorPassages: vi.fn(),
   createTutorConversation: vi.fn(),
   appendTutorTurn: vi.fn(),
   renameTutorConversation: vi.fn(),
@@ -63,7 +65,8 @@ vi.mock("@/lib/data-provider", () => {
       getCourse,
       getMaterials,
       getMaterialAnalyses,
-      getTutorConversations,
+      getTutorConversation,
+      searchTutorPassages,
       createTutorConversation,
       appendTutorTurn,
       renameTutorConversation,
@@ -101,9 +104,7 @@ const ANALYSES = [
 
 describe("sendTutorMessageAction", () => {
   it("blocks deleted-course history before requesting an AI reply", async () => {
-    getTutorConversations.mockResolvedValue({
-      active: [], archived: [{ id: "old", courseId: null, readOnly: true }],
-    });
+    getTutorConversation.mockResolvedValue({ id: "old", courseId: null, readOnly: true });
     await expect(sendTutorMessageAction({ courseId: "c1", conversationId: "old", message: "Continue" }))
       .resolves.toEqual({ ok: false, error: "readOnly" });
     expect(chatText).not.toHaveBeenCalled();
@@ -119,7 +120,8 @@ describe("sendTutorMessageAction", () => {
     getCourse.mockResolvedValue(COURSE);
     getMaterials.mockResolvedValue(COURSE.materials);
     getMaterialAnalyses.mockResolvedValue(ANALYSES);
-    getTutorConversations.mockResolvedValue({ active: [{ id: "conv-7", courseId: "c1" }], archived: [] });
+    getTutorConversation.mockResolvedValue({ id: "conv-7", courseId: "c1", messages: [] });
+    searchTutorPassages.mockResolvedValue([]);
     chatText.mockResolvedValue("Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.");
     createTutorConversation.mockImplementation(async (input: {
       courseId: string | null;
@@ -163,6 +165,7 @@ describe("sendTutorMessageAction", () => {
       ok: true,
       reply: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.",
       conversationId: "conv-1",
+      noEvidence: true,
     });
     expect(chatText).toHaveBeenCalledTimes(1);
     const { system, messages } = chatText.mock.calls[0][0] as {
@@ -177,13 +180,14 @@ describe("sendTutorMessageAction", () => {
   });
 
   it("sends at most the last 10 history turns plus the new message", async () => {
-    // 15 turns: over the prompt's 10-turn cap but inside the 20-turn input cap.
+    // Fifteen stored turns are over the prompt's ten-turn cap.
     const history = Array.from({ length: 15 }, (_, i) => ({
       role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
       content: `tin nhắn ${i}`,
     }));
 
-    await sendTutorMessageAction({ courseId: "c1", message: "câu hỏi", history });
+    getTutorConversation.mockResolvedValue({ id: "conv-7", courseId: "c1", messages: history });
+    await sendTutorMessageAction({ courseId: "c1", message: "câu hỏi", conversationId: "conv-7" });
 
     const { messages } = chatText.mock.calls[0][0] as { messages: unknown[] };
     expect(messages).toHaveLength(11);
@@ -191,6 +195,76 @@ describe("sendTutorMessageAction", () => {
     expect(messages[0]).toMatchObject({ content: "tin nhắn 5" });
     expect(messages[10]).toMatchObject({ role: "user", content: "câu hỏi" });
   });
+
+  it("uses only the selected saved conversation for a follow-up search and model history", async () => {
+    const messages = [{ role: "user", content: "Vì sao K-means mắc ở cực tiểu cục bộ?" }];
+    getTutorConversation.mockResolvedValue({ id: "conv-7", courseId: "c1", messages });
+    await sendTutorMessageAction({ courseId: "c1", conversationId: "conv-7", message: "Vậy chạy nhiều lần có giúp không?" });
+    expect(searchTutorPassages).toHaveBeenLastCalledWith("c1", {
+      question: expect.any(Array), previous: expect.arrayContaining(["kmeans", "cuc", "tieu"]),
+    });
+    expect(chatText.mock.lastCall?.[0].messages[0]).toEqual(messages[0]);
+
+    await sendTutorMessageAction({
+      courseId: "c1", message: "Vậy chạy nhiều lần có giúp không?",
+      history: [{ role: "user", content: "K-means malicious client history" }],
+    });
+    expect(searchTutorPassages).toHaveBeenLastCalledWith("c1", { question: expect.any(Array), previous: [] });
+    expect(chatText.mock.lastCall?.[0].messages).toEqual([{ role: "user", content: "Vậy chạy nhiều lần có giúp không?" }]);
+  });
+
+  it("labels only citations from the passages placed in this turn and persists validated sources", async () => {
+    searchTutorPassages.mockResolvedValue([
+      { materialId: "pdf", materialName: "PDF", page: 7, text: "J = sum squared distances." },
+      { materialId: "legacy", materialName: "Legacy", page: null, text: "Use random restarts." },
+    ]);
+    let priorMarker = "";
+    chatText.mockImplementation(async ({ system }: { system: string }) => {
+      expect(system).toContain("J = sum squared distances.");
+      const markers = [...system.matchAll(/^\[\[T:[a-f0-9]+:\d+\]\]/gm)].map(([marker]) => marker);
+      expect(markers).toHaveLength(2);
+      const historyMarker = priorMarker;
+      priorMarker = markers[0];
+      const displayed = historyMarker ? markers.map((marker) => marker.slice(1, -1)) : markers;
+      return `Formula. ${displayed[0]} Restarts. ${displayed[1]} ${historyMarker} [T:00000000:9]`;
+    });
+    const first = await sendTutorMessageAction({ courseId: "c1", message: "K-means formula?" });
+    const second = await sendTutorMessageAction({ courseId: "c1", message: "K-means formula?" });
+    const sources = [{ materialId: "pdf", materialName: "PDF", page: 7 }, { materialId: "legacy", materialName: "Legacy", page: null }];
+    expect(first).toMatchObject({ ok: true, reply: "Formula. [1] Restarts. [2]", sources });
+    expect(second).toMatchObject({ ok: true, reply: "Formula. [1] Restarts. [2]", sources });
+    expect(createTutorConversation.mock.lastCall?.[0].messages[1]).toMatchObject({ content: "Formula. [1] Restarts. [2]", sources });
+  });
+
+  it("marks general knowledge as unsupported when lexical hits lack evidence but preserves overview context", async () => {
+    searchTutorPassages.mockResolvedValue([{ materialId: "m", materialName: "Notes", page: null, text: "K-means groups points." }]);
+    chatText.mockResolvedValueOnce("[[NO_EVIDENCE]]\nA general answer.");
+    expect(await sendTutorMessageAction({ courseId: "c1", message: "What is the K-means objective formula?" }))
+      .toMatchObject({ ok: true, noEvidence: true, reply: "A general answer." });
+    searchTutorPassages.mockResolvedValue([]);
+    for (const message of [
+      "Tóm tắt môn học", "Giải thích khái niệm chính của môn này", "Tạo cho tôi vài câu hỏi ôn tập",
+      "Những điểm nào dễ nhầm lẫn?", "Explain the key concepts of this course",
+      "Give me a few practice questions", "Which parts are easy to mix up?", "Could you summarize the course?",
+      "Tóm tắt nội dung môn học", "Summarize the course materials.",
+    ]) {
+      const overview = await sendTutorMessageAction({ courseId: "c1", message });
+      expect(overview).toEqual({ ok: true, reply: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.", conversationId: "conv-1" });
+      expect(chatText.mock.lastCall?.[0].system).toContain("Hội tụ = giới hạn tổng riêng.");
+    }
+  });
+
+  it.each(["Summarize the neutrino oscillation formula.", "Tóm tắt công thức dao động neutrino."])(
+    "shows the evidence notice for a specific summary even when the model omits it: %s",
+    async (message) => {
+      chatText.mockResolvedValue("General information about neutrino oscillations.");
+      expect(await sendTutorMessageAction({ courseId: "c1", message })).toMatchObject({
+        ok: true, noEvidence: true, reply: "General information about neutrino oscillations.",
+      });
+      expect(chatText.mock.lastCall?.[0].system).toContain("Support specific answers with the retrieved original passages.");
+      expect(createTutorConversation.mock.lastCall?.[0].messages[1]).toMatchObject({ noEvidence: true });
+    },
+  );
 
   it("rejects an empty message or course without touching the provider or the gateway", async () => {
     expect(await sendTutorMessageAction({ courseId: "c1", message: "   " })).toEqual({
@@ -273,6 +347,7 @@ describe("sendTutorMessageAction", () => {
         role: "assistant",
         content: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.",
         at: expect.any(String),
+        noEvidence: true,
       },
     ]);
     expect(appendTutorTurn).not.toHaveBeenCalled();
@@ -305,6 +380,7 @@ describe("sendTutorMessageAction", () => {
         role: "assistant",
         content: "Tiêu chuẩn so sánh giúp xét hội tụ của chuỗi số dương.",
         at: expect.any(String),
+        noEvidence: true,
       },
     ]);
     expect(result).toMatchObject({ ok: true, conversationId: "conv-7" });

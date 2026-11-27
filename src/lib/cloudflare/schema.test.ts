@@ -54,7 +54,13 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "word_count",
     "error_message",
     "uploaded_at",
+    "tutor_index_key",
+    "tutor_pdf_page_starts",
+    "tutor_text_revision",
+    "tutor_pdf_page_revision",
   ],
+  tutor_passages: ["id", "material_id", "scope", "body", "terms", "page"],
+  tutor_passages_fts: ["scope", "terms"],
   material_analyses: [
     "id",
     "user_id",
@@ -196,6 +202,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
 };
 
 const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
+  tutor_passages_material_idx: { table: "tutor_passages", unique: false },
   material_cleanup_pending_idx: { table: "material_cleanup", unique: false },
   course_milestones_owner_course_due: { table: "course_milestones", unique: false },
   users_email_uniq: { table: "users", unique: true },
@@ -269,7 +276,7 @@ describe("cloudflare/d1/schema.sql", () => {
     const tables = (
       db
         .prepare(
-          "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name",
+          "select name from pragma_table_list where schema = 'main' and type in ('table', 'virtual') and name not like 'sqlite_%' order by name",
         )
         .all() as { name: string }[]
     ).map((row) => row.name);

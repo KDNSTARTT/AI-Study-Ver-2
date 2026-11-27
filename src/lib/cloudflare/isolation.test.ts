@@ -301,6 +301,12 @@ const CASES: Case[] = [
       expect(d.archived).toEqual([]);
     },
   },
+  { method: "getTutorConversation", act: (p) => p.getTutorConversation("b-conv"), expect: (r) => expect(r).toBeNull() },
+  {
+    method: "searchTutorPassages",
+    act: (p) => p.searchTutorPassages("b-course", { question: ["material"], previous: [] }),
+    expect: (r) => expect(r).toEqual([]),
+  },
 
   // ---- self-scoped writes: they create A's rows and never touch B's ----
   {
@@ -562,7 +568,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(62);
+    expect(coveredMethods).toHaveLength(64);
   });
 
   for (const entry of CASES) {

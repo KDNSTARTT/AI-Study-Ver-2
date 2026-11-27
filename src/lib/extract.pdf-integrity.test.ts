@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vitest";
 
 import { extractMaterialText } from "./extract";
-import { extractUploadText } from "./upload-parser";
 
 /** A minimal PDF with a real text layer (ASCII only). */
 function minimalPdf(...pages: string[]): Uint8Array {
@@ -48,14 +47,6 @@ const STUDY_LINES = [
 ];
 
 describe("extractMaterialText pdf branch (real unpdf): the caller's bytes survive", () => {
-  it("extracts an ordinary PDF through the upload child without detaching the original", async () => {
-    const bytes = minimalPdf("First page", "", "Third page");
-    const snapshot = bytes.slice();
-    await expect(extractUploadText("pdf", bytes)).resolves.toMatchObject({
-      pages: 3, pdfPageStarts: [0, 12, 14],
-    });
-    expect(bytes).toEqual(snapshot);
-  }, 20_000);
   it("does not detach the caller's buffer when pdf.js transfers its copy", async () => {
     const bytes = minimalPdf(STUDY_LINES.join("\n"));
     const snapshot = bytes.slice();

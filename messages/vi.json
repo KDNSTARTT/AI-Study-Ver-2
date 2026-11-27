@@ -551,6 +551,9 @@
     "suggestedSubjectHint": "AI gợi ý môn: {subject}"
   },
   "tutor": {
+    "sources": "Nguồn tài liệu",
+    "sourcePage": "trang {page, number}",
+    "noEvidence": "Tài liệu môn học chưa có căn cứ cho câu trả lời này.",
     "readOnly": "Hội thoại này chỉ đọc. Hãy tạo hội thoại mới để hỏi về môn khác.",
     "title": "Trợ lý AI",
     "subtitle": "Hỏi đáp dựa trên tài liệu môn học của bạn.",

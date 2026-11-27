@@ -410,11 +410,23 @@ export type LibraryDownloadResult =
 
 // ============================================================ tutor conversations (Phase 7)
 
+export interface TutorSource {
+  materialId: string;
+  materialName: string;
+  page: number | null;
+}
+
+export interface TutorPassage extends TutorSource {
+  text: string;
+}
+
 export interface TutorConversationTurn {
   role: "user" | "assistant";
   content: string;
   /** ISO timestamp of the turn */
   at: string;
+  sources?: TutorSource[];
+  noEvidence?: boolean;
 }
 
 export interface TutorConversation {

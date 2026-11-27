@@ -29,6 +29,7 @@ import type {
   TutorConversation,
   TutorConversationList,
   TutorConversationTurn,
+  TutorPassage,
   XpSource,
 } from "./types";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
@@ -38,6 +39,7 @@ import { d1Env, isD1EnvPresent } from "./cloudflare/config";
 import { D1Client } from "./cloudflare/d1-client";
 import { createD1DataProvider, type D1SessionUser } from "./cloudflare/provider";
 import { hashToken, SESSION_COOKIE_NAME, SESSION_TTL_MS } from "./auth/session";
+import type { TutorSearchQuery } from "./tutor-retrieval";
 
 export interface CourseInput {
   name: string;
@@ -66,6 +68,7 @@ export interface MaterialInput {
   /** text extraction result (upload + paste flows) */
   text?: string;
   pages?: number;
+  pdfPageStarts?: number[];
   /** non-fatal extraction failure message; records the row as status "error" */
   extractionError?: string;
 }
@@ -224,6 +227,8 @@ export interface DataProvider {
    * exempt — archiving is how a valuable conversation survives.
    */
   getTutorConversations(): Promise<TutorConversationList>;
+  getTutorConversation(id: string): Promise<TutorConversation | null>;
+  searchTutorPassages(courseId: string, query: TutorSearchQuery): Promise<TutorPassage[]>;
   createTutorConversation(input: {
     courseId: string | null;
     title: string;

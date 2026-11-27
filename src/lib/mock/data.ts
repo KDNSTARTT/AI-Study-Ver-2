@@ -1769,6 +1769,17 @@ export const mockDataProvider: DataProvider = {
     };
   },
 
+  async getTutorConversation(id) {
+    const { active, archived } = await this.getTutorConversations();
+    return active.find((conversation) => conversation.id === id)
+      ?? archived.find((conversation) => conversation.id === id)
+      ?? null;
+  },
+
+  async searchTutorPassages() {
+    return [];
+  },
+
   async createTutorConversation(input: {
     courseId: string | null;
     title: string;

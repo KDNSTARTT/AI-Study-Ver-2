@@ -12,12 +12,12 @@ export const SCHEMA_PATH = fileURLToPath(
   new NodeURL("../../../cloudflare/d1/schema.sql", import.meta.url),
 );
 
-export function createTestDb(): Database.Database {
+export function createTestDb(schema = readFileSync(SCHEMA_PATH, "utf8")): Database.Database {
   const db = new Database(":memory:");
   // D1 enforces foreign keys by default; mirror that so probes behave like
   // production (same setting the schema test uses).
   db.pragma("foreign_keys = on");
-  db.exec(readFileSync(SCHEMA_PATH, "utf8"));
+  db.exec(schema);
   return db;
 }
 

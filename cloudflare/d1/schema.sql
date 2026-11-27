@@ -566,3 +566,57 @@ create table document_reports (
 -- One report per user per document; the report table is the removal intake
 -- (report-and-remove — no moderation backend at pilot scale).
 create unique index document_reports_document_user_uniq on document_reports (document_id, user_id);
+
+-- BEGIN Task 6 tutor passages
+alter table materials add column tutor_index_key text;
+alter table materials add column tutor_pdf_page_starts text;
+
+create table if not exists tutor_passages (
+  id integer primary key,
+  material_id text not null references materials (id) on delete cascade,
+  scope text not null,
+  body text not null,
+  terms text not null,
+  page integer
+);
+
+create index if not exists tutor_passages_material_idx on tutor_passages (material_id);
+create virtual table if not exists tutor_passages_fts using fts5(
+  scope, terms, content='tutor_passages', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+);
+
+create trigger if not exists tutor_passages_insert after insert on tutor_passages begin
+  insert into tutor_passages_fts (rowid, scope, terms) values (new.id, new.scope, new.terms);
+end;
+
+create trigger if not exists tutor_passages_delete after delete on tutor_passages begin
+  insert into tutor_passages_fts (tutor_passages_fts, rowid, scope, terms) values ('delete', old.id, old.scope, old.terms);
+end;
+
+alter table materials add column tutor_text_revision integer not null default 0;
+alter table materials add column tutor_pdf_page_revision integer not null default 0;
+
+
+create trigger tutor_passages_invalidate
+after update of raw_text, course_id, user_id on materials
+when old.raw_text is not new.raw_text or old.course_id is not new.course_id or old.user_id is not new.user_id
+begin
+  delete from tutor_passages where material_id = new.id;
+  update materials set tutor_index_key = null,
+    tutor_text_revision = old.tutor_text_revision + (old.raw_text is not new.raw_text)
+  where id = new.id;
+end;
+
+-- UPDATE OF records that offsets were supplied even if the JSON is identical.
+-- Both triggers use OLD's text revision, so their execution order is irrelevant.
+create trigger tutor_passages_record_pages
+after update of tutor_pdf_page_starts on materials
+when old.tutor_pdf_page_starts is not new.tutor_pdf_page_starts
+  or old.tutor_pdf_page_revision <> old.tutor_text_revision + (old.raw_text is not new.raw_text)
+begin
+  delete from tutor_passages where material_id = new.id;
+  update materials set tutor_index_key = null,
+    tutor_pdf_page_revision = old.tutor_text_revision + (old.raw_text is not new.raw_text)
+  where id = new.id;
+end;
+-- END Task 6 tutor passages
