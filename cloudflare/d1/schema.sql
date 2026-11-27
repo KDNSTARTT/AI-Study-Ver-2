@@ -75,7 +75,8 @@
 --   ON DELETE CASCADE: auth_sessions (phase 8), and phase 9a's
 --   password_resets / email_otp / auth_identities (the plan's phase 9 FK
 --   decision, extending this header exception in Task 2 — not a silent
---   deviation). Library rows are app-data again: their user_id is plain
+--   deviation). Phase 10 password_change_requests cascade via auth_sessions.
+--   Library rows are app-data again: their user_id is plain
 --   TEXT; their real FKs point at the catalog tables (schools / subjects —
 --   no ON DELETE action, so a catalog entry still referenced by a document
 --   cannot be deleted; catalogs are edited, not deleted, at pilot scale)
@@ -122,6 +123,16 @@ create table auth_sessions (
 create unique index auth_sessions_token_hash_uniq on auth_sessions (token_hash);
 create index auth_sessions_user_id_idx on auth_sessions (user_id);
 create index auth_sessions_expires_idx on auth_sessions (expires_at);
+
+create table password_change_requests (
+  session_id text primary key not null references auth_sessions (id) on delete cascade,
+  request_id text not null,
+  code_hash text not null,
+  current_password_hash text not null,
+  new_password_hash text not null,
+  attempts integer not null default 0,
+  expires_at text not null
+);
 
 -- ============================================================ phase 9a auth (resets / otp / identities)
 --

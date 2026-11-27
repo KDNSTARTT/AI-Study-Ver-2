@@ -33,8 +33,7 @@ export interface EmailOtpStore {
   /** A new send replaces the old row. */
   deleteAllForUser(userId: string): Promise<void>;
   deleteExpired(nowIso: string): Promise<void>;
-  recordFailure(id: string, now: string, maximum: number): Promise<number | null>;
-  consume(id: string, now: string, maximum: number): Promise<boolean>;
+  setAttempts(id: string, attempts: number): Promise<void>;
 }
 
 export interface CreateOtpOptions {
@@ -88,18 +87,16 @@ export async function verifyOtp(
   }
 
   if (record.codeHash !== hashToken(code)) {
-    const attempts = await store.recordFailure(record.id, now, OTP_MAX_ATTEMPTS);
-    if (attempts === null) return { ok: false, reason: "missing" };
+    const attempts = record.attempts + 1;
     if (attempts >= OTP_MAX_ATTEMPTS) {
       await store.deleteById(record.id);
       return { ok: false, reason: "locked" };
     }
+    await store.setAttempts(record.id, attempts);
     return { ok: false, reason: "invalid" };
   }
 
   // Single-use: the row dies on success (a reused code answers "missing").
-  if (!(await store.consume(record.id, now, OTP_MAX_ATTEMPTS))) {
-    return { ok: false, reason: "missing" };
-  }
+  await store.deleteById(record.id);
   return { ok: true, userId: record.userId };
 }

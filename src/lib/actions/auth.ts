@@ -8,7 +8,7 @@ import { createAuthLimiter } from "@/lib/auth/limiter";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { passwordChangeStore } from "@/lib/auth/password-change";
 import { createOtp, verifyOtp } from "@/lib/auth/otp";
-import { createResetToken } from "@/lib/auth/reset-token";
+import { consumeResetToken, createResetToken } from "@/lib/auth/reset-token";
 import {
   createSession,
   hashToken,
@@ -167,14 +167,7 @@ export async function signInAction(email: string, password: string): Promise<Sig
     return { ok: false, error: "unverified" };
   }
 
-  let issued = false;
-  const created = await createSession({
-    ...store,
-    async insert(record) {
-      issued = await store.insertIfPasswordCurrent(record, user.password_hash);
-    },
-  }, user.id);
-  if (!issued) return { ok: false, error: "invalid_credentials" };
+  const created = await createSession(store, user.id);
   await setSessionCookie(created.token);
   return { ok: true };
 }
@@ -219,7 +212,7 @@ export async function verifyOtpAction(email: string, code: string): Promise<OtpR
 
   const store = createD1AuthStore(client);
   const user = await store.findUserByEmail(normalized);
-  if (!user || user.email_verified !== 0) return { ok: false, error: "otp_invalid" };
+  if (!user) return { ok: false, error: "otp_invalid" };
 
   const result = await verifyOtp(store.otp, user.id, code.trim());
   if (!result.ok) {
@@ -246,7 +239,7 @@ export async function resendOtpAction(email: string): Promise<OtpResult> {
   const store = createD1AuthStore(client);
   const user = await store.findUserByEmail(normalized);
   // Anti-enumeration: the answer is ok whether or not the account exists.
-  if (user?.email_verified === 0) {
+  if (user) {
     const { code } = await createOtp(store.otp, user.id);
     const sent = await sendEmail({ to: normalized, ...buildOtpEmail({ code }) });
     if (!sent) return { ok: false, error: "email_failed" };
@@ -291,27 +284,24 @@ export async function resetPasswordAction(token: string, newPassword: string): P
   const store = createD1AuthStore(client);
   // Differ-check against the stored scrypt hash BEFORE burning the
   // single-use token, so a typo costs a retry, not a new email.
-  const tokenHash = hashToken(token);
-  const record = await store.resetTokens.findByTokenHash(tokenHash);
-  if (!record || record.expiresAt <= new Date().toISOString()) return { ok: false, error: "reset_invalid" };
+  const record = await store.resetTokens.findByTokenHash(hashToken(token));
+  if (!record) return { ok: false, error: "reset_invalid" };
   const user = await store.findUserById(record.userId);
   if (!user) return { ok: false, error: "reset_invalid" };
   if (await verifyPassword(newPassword, user.password_hash)) {
     return { ok: false, error: "same_password" };
   }
 
-  const newHash = await hashPassword(newPassword);
-  if (!(await store.applyPasswordReset(user.id, tokenHash, user.password_hash, newHash, new Date().toISOString()))) {
-    return { ok: false, error: "reset_invalid" };
-  }
-  let issued = false;
-  const created = await createSession({
-    ...store,
-    async insert(record) {
-      issued = await store.insertIfPasswordCurrent(record, newHash);
-    },
-  }, user.id);
-  if (!issued) return { ok: false, error: "reset_invalid" };
+  // Single-use: consumes the row, kills the user's other pending tokens and
+  // revokes ALL of the user's sessions (the reset core's contract).
+  const consumed = await consumeResetToken({ resetTokens: store.resetTokens, sessions: store }, token);
+  if (!consumed) return { ok: false, error: "reset_invalid" };
+
+  await store.updatePasswordHash(user.id, await hashPassword(newPassword));
+  // Email ownership was just proven through the link; this is also how a
+  // Google-only account (phase 9b) sets its first password.
+  await store.setEmailVerified(user.id, 1);
+  const created = await createSession(store, user.id);
   await setSessionCookie(created.token);
   return { ok: true };
 }

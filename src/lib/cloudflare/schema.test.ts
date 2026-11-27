@@ -14,6 +14,9 @@ const SCHEMA_PATH = fileURLToPath(
 const TABLE_COLUMNS: Record<string, string[]> = {
   users: ["id", "email", "password_hash", "full_name", "created_at", "email_verified"],
   auth_sessions: ["id", "user_id", "token_hash", "created_at", "expires_at"],
+  password_change_requests: [
+    "session_id", "request_id", "code_hash", "current_password_hash", "new_password_hash", "attempts", "expires_at",
+  ],
   password_resets: ["id", "user_id", "token_hash", "created_at", "expires_at"],
   email_otp: ["id", "user_id", "code_hash", "attempts", "created_at", "expires_at"],
   auth_identities: ["id", "user_id", "provider", "provider_sub", "created_at"],
