@@ -164,8 +164,8 @@ export interface DataProvider {
   getQuizForLesson(lessonId: string): Promise<Quiz | null>;
   /** inserts an AI-generated quiz (source "ai"), assigning ids to its questions, and returns it */
   createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz>;
-  /** rewrites the questions (ids preserved on user edit) and sets the row source */
-  updateQuiz(quizId: string, questions: Quiz["questions"], source: Quiz["source"], expectedVersion: number): Promise<boolean>;
+  /** Updates questions and optionally the title, guarded by the current version. */
+  updateQuiz(quizId: string, questions: Quiz["questions"], source: Quiz["source"], expectedVersion: number, title?: string): Promise<boolean>;
   appendQuizQuestion(quizId: string, question: Quiz["questions"][number]): Promise<boolean>;
   /** Records a scored attempt only if the owned quiz still matches quizVersion. */
   insertQuizAttempt(input: {

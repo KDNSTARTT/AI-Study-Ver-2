@@ -14,7 +14,8 @@
     "backHome": "Về dashboard",
     "sourceAi": "AI tạo",
     "sourceManual": "Tự tạo",
-    "sourceAiEdited": "Đã chỉnh sửa"
+    "sourceAiEdited": "Đã chỉnh sửa",
+    "generateInVietnamese": "Tạo bằng tiếng Việt"
   },
   "nav": {
     "groupStudy": "Học tập",

@@ -1578,11 +1578,12 @@ export const mockDataProvider: DataProvider = {
     questions: Quiz["questions"],
     source: Quiz["source"],
     expectedVersion: number,
+    title?: string,
   ): Promise<boolean> {
     const index = quizzes.findIndex((quiz) => quiz.id === quizId);
     const existing = quizzes[index];
     if (!existing || existing.version !== expectedVersion) return false;
-    quizzes[index] = { ...existing, questions, source, version: existing.version + 1 };
+    quizzes[index] = { ...existing, questions, source, title: title ?? existing.title, version: existing.version + 1 };
     return true;
   },
 

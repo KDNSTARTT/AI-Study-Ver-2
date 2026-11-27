@@ -15,6 +15,7 @@ import { useState, useTransition } from "react";
 
 import Dialog from "@/components/ui/dialog";
 import { generateQuizAction } from "@/lib/actions/ai";
+import GenerateInVietnamese from "./generate-in-vietnamese";
 import { appendQuizQuestionAction, updateQuizQuestionAction } from "@/lib/actions/quiz";
 import { QUIZ_QUESTION_LIMIT } from "@/lib/constants";
 import type { Quiz, QuizQuestion } from "@/lib/types";
@@ -105,6 +106,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
     null | { kind: "edit"; draft: QuestionDraft; version?: number } | { kind: "confirm" } | { kind: "overwrite" }
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [generateInVietnamese, setGenerateInVietnamese] = useState(false);
   const [generating, startGenerating] = useTransition();
   const [saving, startSaving] = useTransition();
 
@@ -121,24 +123,18 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
       setDialog({ kind: "confirm" });
       return;
     }
-    startGenerating(async () => {
-      const result = await generateQuizAction(lessonId);
-      if (!result.ok) {
-        setActionError(
-          t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "actionFailed"),
-        );
-        return;
-      }
-      router.refresh();
-    });
+    runGeneration();
   }
 
-  function regenerate() {
+  function runGeneration() {
     if (busy) return;
-    const overwrite = dialog?.kind === "overwrite";
+    const overwriteEdited = dialog?.kind === "overwrite";
     setActionError(null);
     startGenerating(async () => {
-      const result = await generateQuizAction(lessonId, { overwriteEdited: overwrite });
+      const result = await generateQuizAction(lessonId, {
+        generateInVietnamese,
+        ...(overwriteEdited && { overwriteEdited }),
+      });
       setDialog(null);
       if (!result.ok) {
         setActionError(
@@ -146,6 +142,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
         );
         return;
       }
+      setGenerateInVietnamese(false);
       router.refresh();
     });
   }
@@ -224,6 +221,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
               </button>
             </>
           )}
+          <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={generate}>
             {generating ? (
               <SpinnerGap size={16} className="animate-spin" aria-hidden />
@@ -485,6 +483,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
             <p className="text-ink-2 text-[13.5px] font-semibold">
               {dialog.kind === "overwrite" ? t("overwriteConfirmBody") : t("regenerateConfirmBody")}
             </p>
+            <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
             <div className="flex items-center justify-end gap-3">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDialog(null)}>
                 {t("cancel")}
@@ -493,7 +492,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
                 type="button"
                 className={`btn ${dialog.kind === "overwrite" ? "btn-danger" : "btn-primary"}`}
                 disabled={busy}
-                onClick={regenerate}
+                onClick={runGeneration}
               >
                 {generating ? (
                   <SpinnerGap size={16} className="animate-spin" aria-hidden />

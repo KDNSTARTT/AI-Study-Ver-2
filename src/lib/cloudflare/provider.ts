@@ -1347,12 +1347,13 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       questions: Quiz["questions"],
       source: Quiz["source"],
       expectedVersion: number,
+      title?: string,
     ): Promise<boolean> {
       const { userId } = await user();
       const row = await one<{ id: string }>(
-        `update quizzes set questions = ?, source = ?, version = version + 1
+        `update quizzes set questions = ?, source = ?, title = coalesce(?, title), version = version + 1
          where id = ? and user_id = ? and version = ? returning id`,
-        [JSON.stringify(questions), source, quizId, userId, expectedVersion],
+        [JSON.stringify(questions), source, title ?? null, quizId, userId, expectedVersion],
       );
       return Boolean(row);
     },

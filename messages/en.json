@@ -14,7 +14,8 @@
     "backHome": "Back to dashboard",
     "sourceAi": "AI generated",
     "sourceManual": "Created by you",
-    "sourceAiEdited": "Edited"
+    "sourceAiEdited": "Edited",
+    "generateInVietnamese": "Generate in Vietnamese"
   },
   "nav": {
     "groupStudy": "Study",

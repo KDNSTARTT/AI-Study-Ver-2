@@ -292,8 +292,21 @@ describe("generateFlashcardsAction", () => {
 
     expect(result).toEqual({ ok: true });
     expect(chatJSON).toHaveBeenCalledTimes(1);
+    expect(chatJSON.mock.calls[0][0].system).toContain("same language as the analysis content");
     expect(createFlashcards).toHaveBeenCalledWith("lesson-1", CARDS_RESULT.cards);
     expect(deleteAiFlashcardsByLesson).not.toHaveBeenCalled();
+  });
+
+  it("requests Vietnamese flashcard text directly from an English analysis", async () => {
+    chatJSON.mockResolvedValue(CARDS_RESULT);
+    getMaterialAnalyses.mockResolvedValue([{ ...ANALYSIS_ROW, summary: "A geometric series sums powers of a ratio." }]);
+
+    expect(await generateFlashcardsAction("lesson-1", { generateInVietnamese: true })).toEqual({ ok: true });
+    const { system, user } = chatJSON.mock.calls[0][0];
+    expect(system).toMatch(/front.*back.*topic.*Vietnamese/i);
+    expect(system).toContain("a Vietnamese label for the matching lesson section");
+    expect(system).not.toContain("same language as the analysis content");
+    expect(user).toContain("A geometric series sums powers of a ratio.");
   });
 
   it("regenerating deletes only the unedited ai cards first, then inserts", async () => {
@@ -368,6 +381,7 @@ describe("generateQuizAction", () => {
 
     expect(result).toEqual({ ok: true, quizId: "quiz-9" });
     expect(createQuiz).toHaveBeenCalledTimes(1);
+    expect(chatJSON.mock.calls[0][0].system).toContain("same language as the analysis content");
     // the raw AI result goes to the provider; ids are assigned there
     const [lessonId, payload] = createQuiz.mock.calls[0];
     expect(lessonId).toBe("lesson-1");
@@ -394,13 +408,19 @@ describe("generateQuizAction", () => {
     chatJSON.mockResolvedValue(QUIZ_RESULT);
     getQuizForLesson.mockResolvedValue({ id: "quiz-1", version: 1, source: "ai_edited", title: "Cũ", courseId: "c1", materialId: "m1", questions: [] });
 
-    const refused = await generateQuizAction("lesson-1");
+    const refused = await generateQuizAction("lesson-1", { generateInVietnamese: true });
     expect(refused).toEqual({ ok: false, error: "needsOverwriteConfirm" });
     expect(chatJSON).not.toHaveBeenCalled();
 
-    const allowed = await generateQuizAction("lesson-1", { overwriteEdited: true });
+    const allowed = await generateQuizAction("lesson-1", { generateInVietnamese: true, overwriteEdited: true });
     expect(allowed).toEqual({ ok: true, quizId: "quiz-1" });
-    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 1);
+    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 1, QUIZ_RESULT.title);
+    const { system } = chatJSON.mock.calls[0][0];
+    expect(system).toMatch(/prompt.*options.*explanation.*Vietnamese/i);
+    expect(system).toMatch(/answerIndex.*zero-based/i);
+    expect(system).toMatch(/true_false.*boolean/i);
+    expect(system).toMatch(/acceptedAnswers.*Vietnamese.*formulas/i);
+    expect(system).not.toContain("same language as the analysis content");
   });
 
   it("refuses to overwrite a quiz changed while regeneration was running", async () => {
@@ -409,7 +429,7 @@ describe("generateQuizAction", () => {
     updateQuiz.mockResolvedValue(false);
 
     expect(await generateQuizAction("lesson-1")).toEqual({ ok: false, error: "unknown" });
-    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 0);
+    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 0, undefined);
   });
 
   it("refuses to generate when the material has no analysis", async () => {

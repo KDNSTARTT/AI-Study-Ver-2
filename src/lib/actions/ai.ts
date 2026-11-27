@@ -209,7 +209,10 @@ export async function generateLessonAction(
  * flag is needed. The old deck is only touched after the AI reply passes its
  * schema, so a failure leaves the existing cards untouched.
  */
-export async function generateFlashcardsAction(lessonId: string): Promise<
+export async function generateFlashcardsAction(
+  lessonId: string,
+  options?: { generateInVietnamese?: boolean },
+): Promise<
   { ok: true } | { ok: false; error: GenerateFlashcardsActionError }
 > {
   const id = String(lessonId ?? "").trim();
@@ -233,7 +236,7 @@ export async function generateFlashcardsAction(lessonId: string): Promise<
           heading: section.heading,
           keyPoints: section.keyPoints,
         })),
-      });
+      }, { generateInVietnamese: options?.generateInVietnamese === true });
       cards = await chatJSON({ system, user, schema: flashcardsSchema });
     } else {
       // Mock mode: canned content after a short delay so the flow stays walkable.
@@ -269,7 +272,7 @@ export async function generateFlashcardsAction(lessonId: string): Promise<
  */
 export async function generateQuizAction(
   lessonId: string,
-  options?: { overwriteEdited?: boolean },
+  options?: { overwriteEdited?: boolean; generateInVietnamese?: boolean },
 ): Promise<GenerateQuizActionResult> {
   const id = String(lessonId ?? "").trim();
   if (!id) return { ok: false, error: "unknown" };
@@ -297,7 +300,7 @@ export async function generateQuizAction(
           heading: section.heading,
           keyPoints: section.keyPoints,
         })),
-      });
+      }, { generateInVietnamese: options?.generateInVietnamese === true });
       quiz = await chatJSON({ system, user, schema: quizSchema });
     } else {
       // Mock mode: canned content after a short delay so the flow stays walkable.
@@ -315,7 +318,13 @@ export async function generateQuizAction(
 
   let quizId: string;
   if (existing) {
-    const saved = await provider.updateQuiz(existing.id, withQuestionIds(quiz.questions), "ai", existing.version);
+    const saved = await provider.updateQuiz(
+      existing.id,
+      withQuestionIds(quiz.questions),
+      "ai",
+      existing.version,
+      options?.generateInVietnamese === true ? quiz.title : undefined,
+    );
     if (!saved) return { ok: false, error: "unknown" };
     quizId = existing.id;
   } else {
