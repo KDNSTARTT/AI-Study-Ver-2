@@ -126,10 +126,6 @@ export async function submitQuizAttemptAction(
   try {
     const quiz = await provider.getQuiz(id);
     if (quiz.version !== quizVersion) return { ok: false, error: "quizChanged" };
-    if (!Array.isArray(answers) || answers.length > quiz.questions.length ||
-      answers.some((answer) => answer !== null && (typeof answer !== "string" || answer.length > 500))) {
-      return { ok: false, error: "unknown" };
-    }
     const perQuestion = quiz.questions.map((question, index) => {
       const given = answers[index] ?? "";
       return {
@@ -178,7 +174,6 @@ export async function submitQuizAttemptAction(
       }
     }
     revalidatePath(`/quiz/${id}`);
-    revalidatePath("/plan");
     return { ok: true, attempt };
   } catch {
     return { ok: false, error: "unknown" };

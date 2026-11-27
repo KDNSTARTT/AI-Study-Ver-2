@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 
-import { flashcardSchema } from "@/lib/ai/schemas";
 import { getDataProvider } from "@/lib/data-provider";
 import type { SrsRating } from "@/lib/types";
 
@@ -13,7 +12,7 @@ export async function rateFlashcardAction(
   rating: string,
 ): Promise<{ ok: boolean }> {
   if (!RATINGS.includes(rating as SrsRating)) return { ok: false };
-  if (await getDataProvider().rateFlashcard(cardId, rating as SrsRating)) revalidatePath("/plan");
+  await getDataProvider().rateFlashcard(cardId, rating as SrsRating);
   return { ok: true };
 }
 
@@ -23,12 +22,9 @@ type CardInput = { front: string; back: string; topic: string };
 
 function parseCard(data: CardInput) {
   if (typeof data?.front !== "string" || typeof data?.back !== "string" || typeof data?.topic !== "string") return null;
-  const parsed = flashcardSchema.safeParse({
-    front: data.front.trim(),
-    back: data.back.trim(),
-    topic: data.topic.trim(),
-  });
-  return parsed.success ? parsed.data : null;
+  const front = data.front.trim();
+  const back = data.back.trim();
+  return front && back ? { front, back, topic: data.topic.trim() } : null;
 }
 
 export async function createManualFlashcardAction(

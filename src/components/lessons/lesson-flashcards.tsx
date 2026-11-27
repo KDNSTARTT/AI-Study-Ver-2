@@ -15,7 +15,6 @@ import { useState, useTransition } from "react";
 
 import Dialog from "@/components/ui/dialog";
 import { generateFlashcardsAction } from "@/lib/actions/ai";
-import GenerateInVietnamese from "./generate-in-vietnamese";
 import { createManualFlashcardAction, deleteFlashcardAction, updateFlashcardAction } from "@/lib/actions/flashcards";
 import type { Flashcard } from "@/lib/types";
 
@@ -37,7 +36,6 @@ export default function LessonFlashcards({
 
   const [dialog, setDialog] = useState<null | { kind: "edit"; card?: Flashcard; draft: CardDraft } | { kind: "delete"; card: Flashcard } | { kind: "regenerate" }>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [generateInVietnamese, setGenerateInVietnamese] = useState(false);
   const [generating, startGenerating] = useTransition();
   const [saving, startSaving] = useTransition();
 
@@ -50,20 +48,26 @@ export default function LessonFlashcards({
       setDialog({ kind: "regenerate" });
       return;
     }
-    runGeneration();
+    startGenerating(async () => {
+      const result = await generateFlashcardsAction(lessonId);
+      if (!result.ok) {
+        setActionError(t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "actionFailed"));
+        return;
+      }
+      router.refresh();
+    });
   }
 
-  function runGeneration() {
+  function regenerate() {
     if (busy) return;
     setActionError(null);
     startGenerating(async () => {
-      const result = await generateFlashcardsAction(lessonId, { generateInVietnamese });
+      const result = await generateFlashcardsAction(lessonId);
       setDialog(null);
       if (!result.ok) {
         setActionError(t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "actionFailed"));
         return;
       }
-      setGenerateInVietnamese(false);
       router.refresh();
     });
   }
@@ -133,7 +137,6 @@ export default function LessonFlashcards({
             <Plus size={16} aria-hidden />
             {t("addCard")}
           </button>
-          <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={generate}>
             {generating ? (
               <SpinnerGap size={16} className="animate-spin" aria-hidden />
@@ -284,12 +287,11 @@ export default function LessonFlashcards({
         {dialog?.kind === "regenerate" && (
           <div className="flex flex-col gap-4">
             <p className="text-ink-2 text-[13.5px] font-semibold">{t("regenerateConfirmBody")}</p>
-            <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
             <div className="flex items-center justify-end gap-3">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDialog(null)}>
                 {t("cancel")}
               </button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={runGeneration}>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={regenerate}>
                 {generating ? <SpinnerGap size={16} className="animate-spin" aria-hidden /> : <Sparkle size={16} weight="fill" aria-hidden />}
                 {generating ? t("generating") : t("regenerate")}
               </button>

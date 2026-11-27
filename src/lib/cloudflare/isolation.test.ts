@@ -175,13 +175,13 @@ const LESSON = {
   sections: [{ heading: "h", paragraphs: ["p"], keyPoints: ["k"] }],
 };
 const QUESTION = {
-  type: "mcq",
+  type: "mcq" as const,
   prompt: "p",
   options: ["a", "b"],
   answerIndex: 0,
   explanation: "e",
   topic: "t",
-} as never;
+};
 const CARDS = [
   { front: "f1", back: "b1", topic: "t1" },
   { front: "f2", back: "b2", topic: "t2" },
@@ -324,10 +324,11 @@ const CASES: Case[] = [
   },
   {
     method: "insertQuizAttempt",
-    rejects: /Quiz or course not found/,
+    expect: (result) => expect(result).toBeNull(),
     act: (p) =>
       p.insertQuizAttempt({
         quizId: "b-quiz",
+        quizVersion: 0,
         courseId: "b-course",
         scorePct: 80,
         correctCount: 8,
@@ -381,6 +382,16 @@ const CASES: Case[] = [
     rejects: /Lesson not found/,
   },
   {
+    method: "createManualFlashcard",
+    act: (p) => p.createManualFlashcard("b-lesson", CARDS[0]),
+    rejects: /Lesson not found/,
+  },
+  {
+    method: "appendQuizQuestion",
+    act: (p) => p.appendQuizQuestion("b-quiz", { ...QUESTION, id: "added" }),
+    expect: (result) => expect(result).toBe(false),
+  },
+  {
     method: "updateFlashcard",
     act: (p) => p.updateFlashcard("b-card", { front: "x", back: "y", topic: "t" }),
     rejects: /Flashcard not found/,
@@ -418,7 +429,8 @@ const CASES: Case[] = [
   { method: "deleteAiFlashcardsByLesson", act: (p) => p.deleteAiFlashcardsByLesson("b-lesson") },
   {
     method: "updateQuiz",
-    act: (p) => p.updateQuiz("b-quiz", [{ ...(QUESTION as { id?: string }), id: "q" }] as never, "ai"),
+    act: (p) => p.updateQuiz("b-quiz", [{ ...QUESTION, id: "q" }], "ai", 0),
+    expect: (result) => expect(result).toBe(false),
   },
   { method: "recomputeGaps", act: (p) => p.recomputeGaps("b-course") },
   { method: "setGapStatus", act: (p) => p.setGapStatus("b-gap", "mastered") },
@@ -550,7 +562,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(60);
+    expect(coveredMethods).toHaveLength(62);
   });
 
   for (const entry of CASES) {

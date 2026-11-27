@@ -292,7 +292,8 @@ create table quizzes (
   title text not null,
   questions text not null default '[]',
   source text not null default 'ai' check (source in ('ai', 'manual', 'ai_edited')),
-  created_at text not null
+  created_at text not null,
+  version integer not null default 0
 );
 
 create index quizzes_course_id_idx on quizzes (course_id);

@@ -2,7 +2,6 @@
 
 /** Upload size cap — matches the server action check. Max file size: 20 MB */
 export const MAX_MATERIAL_BYTES = 20 * 1024 * 1024;
-export const MAX_PRIVATE_STORAGE_BYTES = 30 * 1024 * 1024;
 
 /** Paste/text input cap for one material (audit F3): roughly 50k words. */
 export const MAX_MATERIAL_TEXT = 200_000;
@@ -11,12 +10,12 @@ export const MAX_MATERIAL_TEXT = 200_000;
  * so a large-but-valid file stores truncated instead of failing the insert. */
 export const MAX_EXTRACT_CHARS = 1_000_000;
 
-/** Wall-clock budget for a supervised upload parser child. */
+/** Parse-time budget for one PDF (audit F4): the request stops waiting after
+ * this even though the in-process parse itself cannot be aborted. */
 export const MAX_PARSE_MS = 15_000;
 
 /** Page ceiling for one uploaded PDF (audit F4), checked before extraction. */
 export const MAX_PDF_PAGES = 300;
-export const LIBRARY_PDF_PREVIEW_MAX_PAGES = 20;
 
 /** Course field caps applied at the write action (audit F3). */
 export const COURSE_NAME_MAX = 120;

@@ -1056,6 +1056,29 @@ describe("createFlashcards", () => {
   });
 });
 
+describe("createManualFlashcard", () => {
+  it("adds a due card without changing existing cards or their review state", async () => {
+    seedCourse(USER_A, "c1");
+    seedMaterial(USER_A, "c1", "m1");
+    seedLesson(USER_A, "c1", "m1", "l1");
+    seedCard(USER_A, "c1", "l1", "existing", "2025-01-01T00:00:00.000Z");
+    await asA.rateFlashcard("existing", "good");
+    const [existing] = await asA.getLessonFlashcards("l1");
+
+    await asA.createManualFlashcard("l1", { front: "New", back: "Answer", topic: "Topic" });
+
+    const cards = await asA.getLessonFlashcards("l1");
+    expect(cards).toContainEqual(existing);
+    const added = cards.find((card) => card.id !== existing.id)!;
+    expect(added).toMatchObject({ source: "manual", courseId: "c1", lessonId: "l1", srs: { reps: 0 } });
+    expect(await asA.getDueFlashcards("c1")).toContainEqual(added);
+    await asA.rateFlashcard(added.id, "good");
+    expect(await asA.getLessonFlashcards("l1")).toContainEqual(
+      expect.objectContaining({ id: added.id, source: "manual", srs: expect.objectContaining({ reps: 1 }) }),
+    );
+  });
+});
+
 describe("updateFlashcard", () => {
   it("flips an unedited ai card to ai_edited", async () => {
     seedCourse(USER_A, "c1");
@@ -1219,7 +1242,7 @@ describe("updateQuiz", () => {
     seedQuiz(USER_A, "c1", null, "q1");
 
     const questions = [{ ...QUIZ_QUESTIONS[0], id: "q-fixed" }] as never;
-    await asA.updateQuiz("q1", questions, "ai_edited");
+    expect(await asA.updateQuiz("q1", questions, "ai_edited", 0)).toBe(true);
 
     const row = db.prepare("select questions, source from quizzes where id = ?").get("q1") as {
       questions: string;
@@ -1233,7 +1256,7 @@ describe("updateQuiz", () => {
     seedCourse(USER_B, "b-course");
     seedQuiz(USER_B, "b-course", null, "b-quiz");
 
-    await asA.updateQuiz("b-quiz", [] as never, "ai_edited");
+    expect(await asA.updateQuiz("b-quiz", [], "ai_edited", 0)).toBe(false);
 
     const row = db.prepare("select questions, source from quizzes where id = ?").get("b-quiz") as {
       questions: string;
@@ -1244,6 +1267,59 @@ describe("updateQuiz", () => {
   });
 });
 
+describe("appendQuizQuestion", () => {
+  it("allows the 40th question but rejects a concurrent append without modifying the quiz", async () => {
+    seedCourse(USER_A, "c1");
+    const questions = Array.from({ length: 39 }, (_, index) => ({ ...QUIZ_QUESTIONS[0], id: `question-${index}` }));
+    seedQuiz(USER_A, "c1", null, "q1", { questions: JSON.stringify(questions) });
+    const original = await asA.getQuiz("q1");
+    const added = { id: "new-a", type: "true_false", prompt: "New?", answer: true, topic: "", explanation: "" } as const;
+
+    const result = await Promise.all([
+      asA.appendQuizQuestion("q1", added),
+      asA.appendQuizQuestion("q1", { ...added, id: "new-b" }),
+    ]);
+
+    expect(result.filter(Boolean)).toHaveLength(1);
+    const updated = await asA.getQuiz("q1");
+    expect(updated.questions).toHaveLength(40);
+    expect(updated.questions.slice(0, -1)).toEqual(original.questions);
+    expect(updated.version).toBe(original.version + 1);
+    expect(await asA.appendQuizQuestion("q1", { ...added, id: "new-c" })).toBe(false);
+    expect(await asA.getQuiz("q1")).toEqual(updated);
+  });
+
+  it("keeps existing question IDs and attempts, rejects a stale attempt and accepts the reloaded quiz", async () => {
+    seedCourse(USER_A, "c1");
+    seedQuiz(USER_A, "c1", null, "q1", {
+      questions: JSON.stringify(QUIZ_QUESTIONS.map((question, index) => ({ ...question, id: `q-${index}` }))),
+    });
+    const original = await asA.getQuiz("q1");
+    const input = {
+      quizId: "q1", courseId: "c1", quizVersion: original.version,
+      scorePct: 0, correctCount: 0, totalCount: original.questions.length, perQuestion: [],
+    };
+    const previous = await asA.insertQuizAttempt(input);
+    expect(previous).not.toBeNull();
+    const before = db.prepare("select * from quiz_attempts").all();
+    const question = { id: "new-question", type: "fill", prompt: "New?", acceptedAnswers: ["yes"], topic: "", explanation: "" } as const;
+    const added = { ...question, acceptedAnswers: [...question.acceptedAnswers] };
+
+    expect(await asA.appendQuizQuestion("q1", added)).toBe(true);
+    const latest = await asA.getQuiz("q1");
+    expect(latest.questions).toEqual([...original.questions, added]);
+    expect(latest.source).toBe("ai_edited");
+    expect(latest.version).toBe(original.version + 1);
+    expect(await asA.updateQuiz("q1", original.questions, "ai", original.version)).toBe(false);
+    expect(await asA.getQuiz("q1")).toEqual(latest);
+    expect(await asA.insertQuizAttempt(input)).toBeNull();
+    expect(db.prepare("select * from quiz_attempts").all()).toEqual(before);
+    expect(await asA.insertQuizAttempt({
+      ...input, quizVersion: latest.version, totalCount: latest.questions.length,
+    })).toMatchObject({ totalCount: latest.questions.length });
+  });
+});
+
 describe("insertQuizAttempt", () => {
   it("records an append-only attempt with a completed_at and parsed per-question", async () => {
     seedCourse(USER_A, "c1");
@@ -1251,6 +1327,7 @@ describe("insertQuizAttempt", () => {
 
     const attempt = await asA.insertQuizAttempt({
       quizId: "q1",
+      quizVersion: 0,
       courseId: "c1",
       scorePct: 60,
       correctCount: 6,
@@ -1261,6 +1338,7 @@ describe("insertQuizAttempt", () => {
       ],
     });
 
+    if (!attempt) throw new Error("Expected an attempt");
     expect(attempt.scorePct).toBe(60);
     expect(attempt.perQuestion).toHaveLength(2);
     expect(attempt.completedAt).toBeTruthy();

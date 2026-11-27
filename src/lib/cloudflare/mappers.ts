@@ -123,6 +123,7 @@ export interface FlashcardRow {
 }
 
 export interface QuizRow {
+  version: number;
   id: string;
   user_id: string;
   course_id: string;
@@ -304,6 +305,7 @@ export function toFlashcard(row: FlashcardRow): Flashcard {
 
 export function toQuiz(row: QuizRow): Quiz {
   return {
+    version: row.version,
     id: row.id,
     courseId: row.course_id,
     lessonId: row.lesson_id ?? undefined,

@@ -1,8 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { D1Client } from "../cloudflare/d1-client";
-import { createD1DataProvider } from "../cloudflare/provider";
-import { createTestDb, sqliteTransport } from "../cloudflare/sqlite-testing";
 import { analyzeMaterialAction, generateFlashcardsAction, generateLessonAction, generateQuizAction } from "./ai";
 
 const { chatJSON, getMaterialAnalysisInput, updateMaterialStatus, upsertAnalysis, getMaterialAnalyses, getLessonForMaterial, createLesson, updateLesson, getLesson, getLessonFlashcards, deleteAiFlashcardsByLesson, createFlashcards, getQuizForLesson, createQuiz, updateQuiz } = vi.hoisted(() => ({
@@ -70,7 +67,7 @@ describe("analyzeMaterialAction", () => {
 
     expect(result).toEqual({ ok: false, error: "aiFailed" });
     expect(updateMaterialStatus).toHaveBeenNthCalledWith(1, "m1", "processing");
-    expect(updateMaterialStatus).toHaveBeenNthCalledWith(2, "m1", "error", "aiFailed");
+    expect(updateMaterialStatus).toHaveBeenNthCalledWith(2, "m1", "error", "AI provider returned 500: boom");
   });
 
   it("does not crash and logs when the error-status write itself fails", async () => {
@@ -84,7 +81,7 @@ describe("analyzeMaterialAction", () => {
     const result = await analyzeMaterialAction("m1");
 
     expect(result).toEqual({ ok: false, error: "aiFailed" });
-    expect(logged).toHaveBeenCalledTimes(2);
+    expect(logged).toHaveBeenCalledTimes(1);
     expect(String(logged.mock.calls[0][0])).toContain("analyzeMaterialAction");
     logged.mockRestore();
   });
@@ -137,9 +134,8 @@ describe("generateLessonAction", () => {
     getMaterialAnalysisInput.mockResolvedValue(INPUT);
     getMaterialAnalyses.mockResolvedValue([ANALYSIS_ROW]);
     getLessonForMaterial.mockResolvedValue(null);
-    getLesson.mockResolvedValue(null);
     createLesson.mockResolvedValue({ id: "lesson-9" });
-    updateLesson.mockResolvedValue(true);
+    updateLesson.mockResolvedValue(undefined);
   });
 
   it("creates a lesson from the analysis via the gateway", async () => {
@@ -155,82 +151,26 @@ describe("generateLessonAction", () => {
 
   it("regenerates an unedited lesson in place with source ai", async () => {
     chatJSON.mockResolvedValue(LESSON_RESULT);
-    getLesson.mockResolvedValue(existingLesson("ai"));
+    getLessonForMaterial.mockResolvedValue(existingLesson("ai"));
 
-    const result = await generateLessonAction("m1", { regenerateLessonId: "lesson-1" });
+    const result = await generateLessonAction("m1");
 
     expect(result).toEqual({ ok: true, lessonId: "lesson-1" });
-    expect(updateLesson).toHaveBeenCalledWith("lesson-1", LESSON_RESULT, "ai", true);
+    expect(updateLesson).toHaveBeenCalledWith("lesson-1", LESSON_RESULT, "ai");
     expect(createLesson).not.toHaveBeenCalled();
   });
 
   it("regenerates an edited lesson only with the explicit overwrite flag", async () => {
     chatJSON.mockResolvedValue(LESSON_RESULT);
-    getLesson.mockResolvedValue(existingLesson("ai_edited"));
+    getLessonForMaterial.mockResolvedValue(existingLesson("ai_edited"));
 
-    const refused = await generateLessonAction("m1", { regenerateLessonId: "lesson-1" });
+    const refused = await generateLessonAction("m1");
     expect(refused).toEqual({ ok: false, error: "needsOverwriteConfirm" });
     expect(chatJSON).not.toHaveBeenCalled();
 
-    const allowed = await generateLessonAction("m1", { regenerateLessonId: "lesson-1", overwriteEdited: true });
+    const allowed = await generateLessonAction("m1", { overwriteEdited: true });
     expect(allowed).toEqual({ ok: true, lessonId: "lesson-1" });
-    expect(updateLesson).toHaveBeenCalledWith("lesson-1", LESSON_RESULT, "ai", false);
-  });
-
-  it("keeps an edit saved while unconfirmed regeneration waits for AI", async () => {
-    const db = createTestDb();
-    try {
-      const provider = createD1DataProvider({
-        client: new D1Client({ accountId: "test", databaseId: "test", apiToken: "test" }, sqliteTransport(db)),
-        resolveUser: async () => ({ userId: "student", displayName: "Test student" }),
-      });
-      const course = await provider.createCourse({ name: "Series", goal: "", color: "primary" });
-      const material = await provider.createMaterial({ courseId: course.id, name: "Series", type: "paste", text: "Series", sizeBytes: 0 });
-      const lesson = await provider.createLesson(material.id, LESSON_RESULT);
-      getLesson.mockImplementationOnce(provider.getLesson);
-      updateLesson.mockImplementationOnce(provider.updateLesson);
-      getMaterialAnalyses.mockResolvedValue([{ ...ANALYSIS_ROW, materialId: material.id }]);
-      const gateway = Promise.withResolvers<typeof LESSON_RESULT>();
-      chatJSON.mockReturnValueOnce(gateway.promise);
-
-      const regenerating = generateLessonAction(material.id, { regenerateLessonId: lesson.id });
-      await vi.waitFor(() => expect(chatJSON).toHaveBeenCalledOnce());
-      const edited = { ...LESSON_RESULT, sections: [{ ...LESSON_RESULT.sections[0], paragraphs: ["Saved in another tab"] }] };
-      await provider.updateLesson(lesson.id, edited, "ai_edited");
-      gateway.resolve(LESSON_RESULT);
-
-      await expect(regenerating).resolves.toEqual({ ok: false, error: "needsOverwriteConfirm" });
-      expect(await provider.getLesson(lesson.id)).toMatchObject({ source: "ai_edited", sections: edited.sections });
-    } finally {
-      db.close();
-    }
-  });
-
-  it("opens the canonical lesson from a stale create button without spending an AI call or overwriting", async () => {
-    getLessonForMaterial.mockResolvedValue(existingLesson("ai_edited"));
-
-    expect(await generateLessonAction("m1")).toEqual({ ok: true, lessonId: "lesson-1" });
-    expect(chatJSON).not.toHaveBeenCalled();
-    expect(updateLesson).not.toHaveBeenCalled();
-    expect(createLesson).not.toHaveBeenCalled();
-  });
-
-  it("regenerates the specific legacy lesson that was opened", async () => {
-    getLessonForMaterial.mockResolvedValue(existingLesson("ai"));
-    getLesson.mockResolvedValue({ ...existingLesson("ai"), id: "legacy-duplicate" });
-    chatJSON.mockResolvedValue(LESSON_RESULT);
-
-    expect(await generateLessonAction("m1", { regenerateLessonId: "legacy-duplicate" }))
-      .toEqual({ ok: true, lessonId: "legacy-duplicate" });
-    expect(updateLesson).toHaveBeenCalledWith("legacy-duplicate", LESSON_RESULT, "ai", true);
-  });
-
-  it("rejects regeneration of a lesson from another material", async () => {
-    getLesson.mockResolvedValue({ ...existingLesson("ai"), materialId: "another-material" });
-
-    expect(await generateLessonAction("m1", { regenerateLessonId: "lesson-1" }))
-      .toEqual({ ok: false, error: "unknown" });
-    expect(chatJSON).not.toHaveBeenCalled();
+    expect(updateLesson).toHaveBeenCalledWith("lesson-1", LESSON_RESULT, "ai");
   });
 
   it("refuses to generate when the material has no analysis yet", async () => {
@@ -244,9 +184,9 @@ describe("generateLessonAction", () => {
 
   it("returns aiFailed and keeps the old lesson when the AI call fails", async () => {
     chatJSON.mockRejectedValue(new Error("AI provider returned 500: boom"));
-    getLesson.mockResolvedValue(existingLesson("ai"));
+    getLessonForMaterial.mockResolvedValue(existingLesson("ai"));
 
-    const result = await generateLessonAction("m1", { regenerateLessonId: "lesson-1" });
+    const result = await generateLessonAction("m1");
 
     expect(result).toEqual({ ok: false, error: "aiFailed" });
     expect(updateLesson).not.toHaveBeenCalled();
@@ -292,21 +232,8 @@ describe("generateFlashcardsAction", () => {
 
     expect(result).toEqual({ ok: true });
     expect(chatJSON).toHaveBeenCalledTimes(1);
-    expect(chatJSON.mock.calls[0][0].system).toContain("same language as the analysis content");
     expect(createFlashcards).toHaveBeenCalledWith("lesson-1", CARDS_RESULT.cards);
     expect(deleteAiFlashcardsByLesson).not.toHaveBeenCalled();
-  });
-
-  it("requests Vietnamese flashcard text directly from an English analysis", async () => {
-    chatJSON.mockResolvedValue(CARDS_RESULT);
-    getMaterialAnalyses.mockResolvedValue([{ ...ANALYSIS_ROW, summary: "A geometric series sums powers of a ratio." }]);
-
-    expect(await generateFlashcardsAction("lesson-1", { generateInVietnamese: true })).toEqual({ ok: true });
-    const { system, user } = chatJSON.mock.calls[0][0];
-    expect(system).toMatch(/front.*back.*topic.*Vietnamese/i);
-    expect(system).toContain("a Vietnamese label for the matching lesson section");
-    expect(system).not.toContain("same language as the analysis content");
-    expect(user).toContain("A geometric series sums powers of a ratio.");
   });
 
   it("regenerating deletes only the unedited ai cards first, then inserts", async () => {
@@ -381,7 +308,6 @@ describe("generateQuizAction", () => {
 
     expect(result).toEqual({ ok: true, quizId: "quiz-9" });
     expect(createQuiz).toHaveBeenCalledTimes(1);
-    expect(chatJSON.mock.calls[0][0].system).toContain("same language as the analysis content");
     // the raw AI result goes to the provider; ids are assigned there
     const [lessonId, payload] = createQuiz.mock.calls[0];
     expect(lessonId).toBe("lesson-1");
@@ -408,19 +334,13 @@ describe("generateQuizAction", () => {
     chatJSON.mockResolvedValue(QUIZ_RESULT);
     getQuizForLesson.mockResolvedValue({ id: "quiz-1", version: 1, source: "ai_edited", title: "Cũ", courseId: "c1", materialId: "m1", questions: [] });
 
-    const refused = await generateQuizAction("lesson-1", { generateInVietnamese: true });
+    const refused = await generateQuizAction("lesson-1");
     expect(refused).toEqual({ ok: false, error: "needsOverwriteConfirm" });
     expect(chatJSON).not.toHaveBeenCalled();
 
-    const allowed = await generateQuizAction("lesson-1", { generateInVietnamese: true, overwriteEdited: true });
+    const allowed = await generateQuizAction("lesson-1", { overwriteEdited: true });
     expect(allowed).toEqual({ ok: true, quizId: "quiz-1" });
-    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 1, QUIZ_RESULT.title);
-    const { system } = chatJSON.mock.calls[0][0];
-    expect(system).toMatch(/prompt.*options.*explanation.*Vietnamese/i);
-    expect(system).toMatch(/answerIndex.*zero-based/i);
-    expect(system).toMatch(/true_false.*boolean/i);
-    expect(system).toMatch(/acceptedAnswers.*Vietnamese.*formulas/i);
-    expect(system).not.toContain("same language as the analysis content");
+    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 1);
   });
 
   it("refuses to overwrite a quiz changed while regeneration was running", async () => {
@@ -429,7 +349,7 @@ describe("generateQuizAction", () => {
     updateQuiz.mockResolvedValue(false);
 
     expect(await generateQuizAction("lesson-1")).toEqual({ ok: false, error: "unknown" });
-    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 0, undefined);
+    expect(updateQuiz).toHaveBeenCalledWith("quiz-1", expect.any(Array), "ai", 0);
   });
 
   it("refuses to generate when the material has no analysis", async () => {

@@ -100,6 +100,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "questions",
     "source",
     "created_at",
+    "version",
   ],
   quiz_attempts: [
     "id",

@@ -190,6 +190,7 @@ describe("toFlashcard", () => {
 
 describe("toQuiz", () => {
   const row: QuizRow = {
+    version: 0,
     id: "q1",
     user_id: "u1",
     course_id: "c1",

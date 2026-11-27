@@ -146,6 +146,7 @@ export interface DataProvider {
   getLessonFlashcards(lessonId: string): Promise<Flashcard[]>;
   /** bulk-inserts AI cards (source "ai") under the lesson's course; SRS fields take DB defaults (due immediately) */
   createFlashcards(lessonId: string, cards: FlashcardsResult["cards"]): Promise<void>;
+  createManualFlashcard(lessonId: string, card: { front: string; back: string; topic: string }): Promise<void>;
   /** rewrites one card; an "ai" card flips to "ai_edited", a "manual" card stays "manual" */
   updateFlashcard(cardId: string, data: { front: string; back: string; topic: string }): Promise<void>;
   deleteFlashcard(cardId: string): Promise<void>;
@@ -159,16 +160,18 @@ export interface DataProvider {
   /** inserts an AI-generated quiz (source "ai"), assigning ids to its questions, and returns it */
   createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz>;
   /** rewrites the questions (ids preserved on user edit) and sets the row source */
-  updateQuiz(quizId: string, questions: Quiz["questions"], source: "ai" | "ai_edited"): Promise<void>;
-  /** append-only: records one attempt (scoring computed by the caller) */
+  updateQuiz(quizId: string, questions: Quiz["questions"], source: Quiz["source"], expectedVersion: number): Promise<boolean>;
+  appendQuizQuestion(quizId: string, question: Quiz["questions"][number]): Promise<boolean>;
+  /** Records a scored attempt only if the owned quiz still matches quizVersion. */
   insertQuizAttempt(input: {
     quizId: string;
+    quizVersion: number;
     courseId: string;
     scorePct: number;
     correctCount: number;
     totalCount: number;
     perQuestion: QuizAttempt["perQuestion"];
-  }): Promise<QuizAttempt>;
+  }): Promise<QuizAttempt | null>;
   /**
    * Recomputes one course's knowledge gaps from its quiz attempts (rule-based,
    * no AI): upserts one row per (course, topic) keyed on the unique

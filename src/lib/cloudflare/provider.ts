@@ -17,7 +17,7 @@ import type {
   LibraryDocumentUploadInput,
   MaterialInput,
 } from "../data-provider";
-import { TUTOR_CONVERSATION_CAP, LIBRARY_PRESIGN_SECONDS, LIBRARY_UPLOAD_DAILY_CAP } from "../constants";
+import { TUTOR_CONVERSATION_CAP, LIBRARY_PRESIGN_SECONDS, LIBRARY_UPLOAD_DAILY_CAP, QUIZ_QUESTION_LIMIT } from "../constants";
 import { daysUntil } from "../dates";
 import { deriveGaps, GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "../gaps";
 import { scoreFocus } from "../focus";
@@ -276,6 +276,7 @@ type ImplementedMethods = Pick<
   | "getDueFlashcards"
   | "getLessonFlashcards"
   | "createFlashcards"
+  | "createManualFlashcard"
   | "updateFlashcard"
   | "deleteFlashcard"
   | "deleteAiFlashcardsByLesson"
@@ -283,6 +284,7 @@ type ImplementedMethods = Pick<
   | "getQuizForLesson"
   | "createQuiz"
   | "updateQuiz"
+  | "appendQuizQuestion"
   | "insertQuizAttempt"
   | "recomputeGaps"
   | "getKnowledgeGaps"
@@ -1202,6 +1204,21 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       }
     },
 
+    async createManualFlashcard(
+      lessonId: string,
+      card: { front: string; back: string; topic: string },
+    ): Promise<void> {
+      const { userId } = await user();
+      const row = await one<{ id: string }>(
+        `insert into flashcards (id, user_id, course_id, lesson_id, front, back, topic, source, due_at)
+         select ?, user_id, course_id, id, ?, ?, ?, 'manual', ?
+         from lessons where id = ? and user_id = ?
+         returning id`,
+        [randomUUID(), card.front, card.back, card.topic, new Date().toISOString(), lessonId, userId],
+      );
+      if (!row) throw new Error(`Lesson not found: ${lessonId}`);
+    },
+
     async updateFlashcard(
       cardId: string,
       data: { front: string; back: string; topic: string },
@@ -1284,29 +1301,49 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     async updateQuiz(
       quizId: string,
       questions: Quiz["questions"],
-      source: "ai" | "ai_edited",
-    ): Promise<void> {
+      source: Quiz["source"],
+      expectedVersion: number,
+    ): Promise<boolean> {
       const { userId } = await user();
-      await deps.client.query(
-        "update quizzes set questions = ?, source = ? where id = ? and user_id = ?",
-        [JSON.stringify(questions), source, quizId, userId],
+      const row = await one<{ id: string }>(
+        `update quizzes set questions = ?, source = ?, version = version + 1
+         where id = ? and user_id = ? and version = ? returning id`,
+        [JSON.stringify(questions), source, quizId, userId, expectedVersion],
       );
+      return Boolean(row);
+    },
+
+    async appendQuizQuestion(quizId: string, question: Quiz["questions"][number]): Promise<boolean> {
+      const { userId } = await user();
+      const row = await one<{ id: string }>(
+        `update quizzes
+         set questions = json_insert(questions, '$[#]', json(?)),
+             source = case when source = 'ai' then 'ai_edited' else source end,
+             version = version + 1
+         where id = ? and user_id = ?
+           and json_type(questions) = 'array' and json_array_length(questions) < ?
+         returning id`,
+        [JSON.stringify(question), quizId, userId, QUIZ_QUESTION_LIMIT],
+      );
+      return Boolean(row);
     },
 
     async insertQuizAttempt(input: {
       quizId: string;
+      quizVersion: number;
       courseId: string;
       scorePct: number;
       correctCount: number;
       totalCount: number;
       perQuestion: QuizAttempt["perQuestion"];
-    }): Promise<QuizAttempt> {
+    }): Promise<QuizAttempt | null> {
       const { userId } = await user();
+      // Check against the same version used for scoring, inside the insert.
       const row = await one<D1QuizAttemptRow>(
         `insert into quiz_attempts (id, user_id, quiz_id, course_id, score_pct, correct_count, total_count, per_question, completed_at)
          select ?, q.user_id, q.id, q.course_id, ?, ?, ?, ?, ?
          from quizzes q join courses c on c.id = q.course_id and c.user_id = q.user_id
-         where q.id = ? and q.course_id = ? and q.user_id = ?
+         where q.id = ? and q.course_id = ? and q.user_id = ? and q.version = ?
          returning *`,
         [
           randomUUID(),
@@ -1318,10 +1355,10 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           input.quizId,
           input.courseId,
           userId,
+          input.quizVersion,
         ],
       );
-      if (!row) throw new Error("Quiz or course not found for attempt");
-      return toD1QuizAttempt(row);
+      return row ? toD1QuizAttempt(row) : null;
     },
 
     async recomputeGaps(courseId: string): Promise<void> {

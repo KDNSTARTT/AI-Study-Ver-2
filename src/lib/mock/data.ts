@@ -24,7 +24,7 @@ import {
   weeklyDripFor,
 } from "../library-wallet";
 import { minutesFromElapsed } from "../sessions";
-import { LIBRARY_UPLOAD_DAILY_CAP, TUTOR_CONVERSATION_CAP } from "../constants";
+import { LIBRARY_UPLOAD_DAILY_CAP, QUIZ_QUESTION_LIMIT, TUTOR_CONVERSATION_CAP } from "../constants";
 import type {
   Course,
   DashboardData,
@@ -684,6 +684,7 @@ const flashcards: Flashcard[] = [
 const quizzes: Quiz[] = [
   {
     id: "quiz-c1-ch1",
+    version: 0,
     courseId: "course-calc2",
     lessonId: "lesson-c1-ch1",
     title: "Kiểm tra: Chuỗi số",
@@ -743,6 +744,7 @@ const quizzes: Quiz[] = [
   },
   {
     id: "quiz-c2-graph",
+    version: 0,
     courseId: "course-dsa",
     lessonId: "lesson-c2-graph",
     title: "Kiểm tra: Đồ thị và duyệt",
@@ -1466,6 +1468,19 @@ export const mockDataProvider: DataProvider = {
     );
   },
 
+  async createManualFlashcard(lessonId, card) {
+    const lesson = lessons.find((item) => item.id === lessonId);
+    if (!lesson) throw new Error(`Lesson not found: ${lessonId}`);
+    flashcards.unshift({
+      ...card,
+      id: `card-user-${++userCardCount}`,
+      courseId: lesson.courseId,
+      lessonId,
+      source: "manual",
+      srs: { ease: 2.5, intervalDays: 0, dueAt: new Date().toISOString(), reps: 0, lapses: 0 },
+    });
+  },
+
   async updateFlashcard(
     cardId: string,
     data: { front: string; back: string; topic: string },
@@ -1529,6 +1544,7 @@ export const mockDataProvider: DataProvider = {
     const lesson = lessons.find((l) => l.id === lessonId);
     if (!lesson) throw new Error(`Lesson not found: ${lessonId}`);
     const created: Quiz = {
+      version: 0,
       id: `quiz-user-${++userQuizCount}`,
       courseId: lesson.courseId,
       lessonId,
@@ -1543,22 +1559,38 @@ export const mockDataProvider: DataProvider = {
   async updateQuiz(
     quizId: string,
     questions: Quiz["questions"],
-    source: "ai" | "ai_edited",
-  ): Promise<void> {
-    const existing = quizzes.find((q) => q.id === quizId);
-    if (!existing) throw new Error(`Quiz not found: ${quizId}`);
-    existing.questions = questions;
-    existing.source = source;
+    source: Quiz["source"],
+    expectedVersion: number,
+  ): Promise<boolean> {
+    const index = quizzes.findIndex((quiz) => quiz.id === quizId);
+    const existing = quizzes[index];
+    if (!existing || existing.version !== expectedVersion) return false;
+    quizzes[index] = { ...existing, questions, source, version: existing.version + 1 };
+    return true;
+  },
+
+  async appendQuizQuestion(quizId, question) {
+    const current = quizzes.find((quiz) => quiz.id === quizId);
+    if (!current || current.questions.length >= QUIZ_QUESTION_LIMIT) return false;
+    return this.updateQuiz(
+      quizId,
+      [...current.questions, question],
+      current.source === "ai" ? "ai_edited" : current.source,
+      current.version,
+    );
   },
 
   async insertQuizAttempt(input: {
     quizId: string;
+    quizVersion: number;
     courseId: string;
     scorePct: number;
     correctCount: number;
     totalCount: number;
     perQuestion: QuizAttempt["perQuestion"];
-  }): Promise<QuizAttempt> {
+  }): Promise<QuizAttempt | null> {
+    const quiz = quizzes.find((item) => item.id === input.quizId);
+    if (!quiz || quiz.version !== input.quizVersion || quiz.courseId !== input.courseId) return null;
     const attempt: QuizAttempt = {
       id: `attempt-user-${++userQuizCount}`,
       quizId: input.quizId,

@@ -45,14 +45,15 @@ export default async function LessonPage({
   ]);
   const materialName = materials.find((m) => m.id === lesson.materialId)?.name;
 
+  // Back follows where the user came from: the course detail passes ?from=course,
+  // the Lessons list (sidebar) does not, so it returns to /lessons.
   const fromCourse = from === "course";
-  const fromMaterials = from === "materials";
-  const backHref = fromCourse ? `/courses/${lesson.courseId}` : fromMaterials ? "/materials" : "/lessons";
-  const backLabel = t(fromCourse ? "backToCourse" : fromMaterials ? "backToMaterials" : "backToLessons");
+  const backHref = fromCourse ? `/courses/${lesson.courseId}` : "/lessons";
+  const backLabel = fromCourse ? t("backToCourse") : t("backToLessons");
 
   return (
     <div className="flex flex-col gap-[18px]">
-      <LessonReadTracker key={lesson.id} courseId={lesson.courseId} lessonId={lesson.id} />
+      <LessonReadTracker courseId={lesson.courseId} />
 
       <Link
         href={backHref}

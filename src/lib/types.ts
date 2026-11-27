@@ -129,6 +129,7 @@ export interface FillQuestion extends QuestionBase {
 export type QuizQuestion = McqQuestion | TrueFalseQuestion | FillQuestion;
 
 export interface Quiz {
+  version: number;
   id: string;
   courseId: string;
   lessonId?: string;

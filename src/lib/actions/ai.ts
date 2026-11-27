@@ -106,8 +106,7 @@ export async function analyzeMaterialAction(materialId: string): Promise<Analyze
       0,
       MAX_ERROR_MESSAGE,
     );
-    console.error(`[analyzeMaterialAction] analysis failed for material ${id}: ${message}`);
-    await provider.updateMaterialStatus(id, "error", "aiFailed").catch((statusError: unknown) => {
+    await provider.updateMaterialStatus(id, "error", message).catch((statusError: unknown) => {
       // If even the error-status write fails, the row would stay "processing"
       // forever; surface that to the server log instead of swallowing it.
       console.error(`[analyzeMaterialAction] could not record the error state of material ${id}:`, statusError);
@@ -121,16 +120,16 @@ export async function analyzeMaterialAction(materialId: string): Promise<Analyze
 }
 
 /**
- * Opens or creates the material's canonical lesson. An explicit lesson ID
- * regenerates that lesson from the material's analysis instead. Regeneration
- * of a lesson with edits is refused unless the
+ * Generates (or regenerates) the single lesson of one material from its
+ * analysis: analysis read -> gateway -> provider create/update. Regeneration
+ * of an already-edited lesson (source "ai_edited") is refused unless the
  * caller passes overwriteEdited, which the client sets only after the
  * explicit confirm-then-overwrite dialog. Blocking; mock mode returns canned
  * content after a short delay.
  */
 export async function generateLessonAction(
   materialId: string,
-  options?: { regenerateLessonId: string; overwriteEdited?: boolean },
+  options?: { overwriteEdited?: boolean },
 ): Promise<GenerateLessonActionResult> {
   const id = String(materialId ?? "").trim();
   if (!id) return { ok: false, error: "unknown" };
@@ -140,29 +139,19 @@ export async function generateLessonAction(
   if (!input) return { ok: false, error: "unknown" };
 
   const refresh = (lessonId: string) => {
-    revalidatePath("/materials");
     revalidatePath("/lessons");
     revalidatePath(`/lessons/${lessonId}`);
     revalidatePath(`/courses/${input.courseId}`);
   };
 
-  const existing = options
-    ? await provider.getLesson(options.regenerateLessonId).catch(() => null)
-    : await provider.getLessonForMaterial(id).catch(() => null);
-  if (!options && existing) {
-    refresh(existing.id);
-    return { ok: true, lessonId: existing.id };
-  }
-  if (options && existing?.materialId !== id) {
-    return { ok: false, error: "unknown" };
-  }
-  if (existing && existing.source !== "ai" && options?.overwriteEdited !== true) {
-    return { ok: false, error: "needsOverwriteConfirm" };
-  }
-
   const analyses = await provider.getMaterialAnalyses(input.courseId).catch(() => []);
   const analysis = analyses.find((item) => item.materialId === id);
   if (!analysis) return { ok: false, error: "noAnalysis" };
+
+  const existing = await provider.getLessonForMaterial(id).catch(() => null);
+  if (existing?.source === "ai_edited" && !options?.overwriteEdited) {
+    return { ok: false, error: "needsOverwriteConfirm" };
+  }
 
   let lesson;
   try {
@@ -184,19 +173,11 @@ export async function generateLessonAction(
   }
 
   let lessonId: string;
-  try {
-    if (existing) {
-      const onlyUnedited = options?.overwriteEdited !== true;
-      if (!await provider.updateLesson(existing.id, lesson, "ai", onlyUnedited)) {
-        return { ok: false, error: onlyUnedited ? "needsOverwriteConfirm" : "unknown" };
-      }
-      lessonId = existing.id;
-    } else {
-      lessonId = (await provider.createLesson(id, lesson)).id;
-    }
-  } catch (error) {
-    console.error(`[generateLessonAction] lesson write failed for material ${id}:`, error);
-    return { ok: false, error: "unknown" };
+  if (existing) {
+    await provider.updateLesson(existing.id, lesson, "ai");
+    lessonId = existing.id;
+  } else {
+    lessonId = (await provider.createLesson(id, lesson)).id;
   }
 
   refresh(lessonId);
@@ -210,10 +191,7 @@ export async function generateLessonAction(
  * flag is needed. The old deck is only touched after the AI reply passes its
  * schema, so a failure leaves the existing cards untouched.
  */
-export async function generateFlashcardsAction(
-  lessonId: string,
-  options?: { generateInVietnamese?: boolean },
-): Promise<
+export async function generateFlashcardsAction(lessonId: string): Promise<
   { ok: true } | { ok: false; error: GenerateFlashcardsActionError }
 > {
   const id = String(lessonId ?? "").trim();
@@ -237,7 +215,7 @@ export async function generateFlashcardsAction(
           heading: section.heading,
           keyPoints: section.keyPoints,
         })),
-      }, { generateInVietnamese: options?.generateInVietnamese === true });
+      });
       cards = await chatJSON({ system, user, schema: flashcardsSchema });
     } else {
       // Mock mode: canned content after a short delay so the flow stays walkable.
@@ -273,7 +251,7 @@ export async function generateFlashcardsAction(
  */
 export async function generateQuizAction(
   lessonId: string,
-  options?: { overwriteEdited?: boolean; generateInVietnamese?: boolean },
+  options?: { overwriteEdited?: boolean },
 ): Promise<GenerateQuizActionResult> {
   const id = String(lessonId ?? "").trim();
   if (!id) return { ok: false, error: "unknown" };
@@ -301,7 +279,7 @@ export async function generateQuizAction(
           heading: section.heading,
           keyPoints: section.keyPoints,
         })),
-      }, { generateInVietnamese: options?.generateInVietnamese === true });
+      });
       quiz = await chatJSON({ system, user, schema: quizSchema });
     } else {
       // Mock mode: canned content after a short delay so the flow stays walkable.
@@ -319,13 +297,7 @@ export async function generateQuizAction(
 
   let quizId: string;
   if (existing) {
-    const saved = await provider.updateQuiz(
-      existing.id,
-      withQuestionIds(quiz.questions),
-      "ai",
-      existing.version,
-      options?.generateInVietnamese === true ? quiz.title : undefined,
-    );
+    const saved = await provider.updateQuiz(existing.id, withQuestionIds(quiz.questions), "ai", existing.version);
     if (!saved) return { ok: false, error: "unknown" };
     quizId = existing.id;
   } else {
