@@ -135,15 +135,17 @@ export interface DataProvider {
     errorMessage?: string,
   ): Promise<void>;
   getLesson(id: string): Promise<Lesson>;
-  /** one lesson per material; null when the material has no lesson yet */
+  /** Canonical lesson IDs for the requested owned materials, loaded in one query. */
+  getLinkedLessonIds(materialIds: string[]): Promise<Record<string, string>>;
+  /** Earliest linked lesson, breaking creation-time ties by ID. */
   getLessonForMaterial(materialId: string): Promise<Lesson | null>;
-  /** inserts an AI-generated lesson under the material's course (source "ai") and returns it */
+  /** Creates the first linked lesson or returns the existing canonical lesson. */
   createLesson(materialId: string, lesson: LessonResult): Promise<Lesson>;
   /**
    * Rewrites the lesson content (AI regenerate -> source "ai", user edit ->
    * source "ai_edited"); one row-level source, no per-section overrides.
    */
-  updateLesson(lessonId: string, lesson: LessonResult, source: "ai" | "ai_edited"): Promise<void>;
+  updateLesson(lessonId: string, lesson: LessonResult, source: "ai" | "ai_edited", onlyUnedited?: boolean): Promise<boolean>;
   getDueFlashcards(courseId?: string): Promise<Flashcard[]>;
   /** every card of one lesson (any due state), for the lesson deck manager */
   getLessonFlashcards(lessonId: string): Promise<Flashcard[]>;

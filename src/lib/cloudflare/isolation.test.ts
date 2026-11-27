@@ -247,6 +247,11 @@ const CASES: Case[] = [
     expect: (r) => expect(r).toBeNull(),
   },
   {
+    method: "getLinkedLessonIds",
+    act: (p) => p.getLinkedLessonIds(["b-material"]),
+    expect: (r) => expect(r).toEqual({}),
+  },
+  {
     method: "getDueFlashcards",
     act: (p) => p.getDueFlashcards(),
     expect: (r) => expect(r).toEqual([]),
@@ -568,7 +573,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(64);
+    expect(coveredMethods).toHaveLength(65);
   });
 
   for (const entry of CASES) {

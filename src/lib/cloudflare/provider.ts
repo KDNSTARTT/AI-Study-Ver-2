@@ -247,7 +247,16 @@ export async function defaultPresignedGetUrl(request: {
   return new R2Client(env).presignedGetUrl(request.storagePath, request);
 }
 
-/** The full DataProvider surface (all 46 methods);
+const CANONICAL_LESSON_ID = `
+  select l.id from lessons l
+  where l.material_id = m.id and l.user_id = m.user_id
+  order by l.created_at, l.id limit 1`;
+
+const OWNED_LINKED_LESSON = `
+  select l.* from materials m join lessons l on l.id = (${CANONICAL_LESSON_ID})
+  where m.id = ? and m.user_id = ?`;
+
+/** The full DataProvider surface;
  * the factory hands this to the app as the real backend. */
 type ImplementedMethods = Pick<
   DataProvider,
@@ -271,6 +280,7 @@ type ImplementedMethods = Pick<
   | "deleteCourseMilestone"
   | "createMaterial"
   | "getLesson"
+  | "getLinkedLessonIds"
   | "getLessonForMaterial"
   | "createLesson"
   | "updateLesson"
@@ -1106,55 +1116,67 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       return toD1Lesson(lessonRow, await lessonExtras(userId, id));
     },
 
+    async getLinkedLessonIds(materialIds: string[]): Promise<Record<string, string>> {
+      if (materialIds.length === 0) return {};
+      const { userId } = await user();
+      const rows = await all<{ material_id: string; lesson_id: string }>(
+        `select m.id as material_id, l.id as lesson_id
+         from materials m join lessons l on l.id = (${CANONICAL_LESSON_ID})
+         where m.user_id = ? and m.id in (select value from json_each(?))`,
+        [userId, JSON.stringify(materialIds)],
+      );
+      return Object.fromEntries(rows.map((row) => [row.material_id, row.lesson_id]));
+    },
+
     async getLessonForMaterial(materialId: string): Promise<Lesson | null> {
       const { userId } = await user();
-      // one lesson per material; earliest wins, matching the supabase read
-      const lessonRow = await one<D1LessonRow>(
-        "select * from lessons where user_id = ? and material_id = ? order by created_at limit 1",
-        [userId, materialId],
-      );
+      const lessonRow = await one<D1LessonRow>(OWNED_LINKED_LESSON, [materialId, userId]);
       if (!lessonRow) return null;
       return toD1Lesson(lessonRow, await lessonExtras(userId, lessonRow.id));
     },
 
     async createLesson(materialId: string, lesson: LessonResult): Promise<Lesson> {
       const { userId } = await user();
-      // course_id derives from an own-material read (the 0004 note: lessons
-      // need no separate parent probe because the read is user-scoped)
-      const materialRow = await one<{ course_id: string }>(
-        "select course_id from materials where id = ? and user_id = ?",
-        [materialId, userId],
+      const id = randomUUID();
+      // The write checks for a winner inside the same transaction that returns it.
+      const [, rows] = await deps.client.batch([
+        {
+          sql: `insert into lessons (id, user_id, course_id, material_id, title, summary, estimated_minutes, sections, source, created_at)
+                select ?, m.user_id, m.course_id, m.id, ?, ?, ?, ?, 'ai', ?
+                from materials m
+                where m.id = ? and m.user_id = ? and (${CANONICAL_LESSON_ID}) is null`,
+          params: [
+            id,
+            lesson.title,
+            lesson.summary,
+            lesson.estimatedMinutes,
+            JSON.stringify(lesson.sections),
+            new Date().toISOString(),
+            materialId,
+            userId,
+          ],
+        },
+        { sql: OWNED_LINKED_LESSON, params: [materialId, userId] },
+      ]);
+      const row = rows[0] as D1LessonRow | undefined;
+      if (!row) throw new Error(`Material not found: ${materialId}`);
+      return toD1Lesson(
+        row,
+        row.id === id ? { flashcardCount: 0 } : await lessonExtras(userId, row.id),
       );
-      if (!materialRow) throw new Error(`Material not found: ${materialId}`);
-
-      const row = await one<D1LessonRow>(
-        `insert into lessons (id, user_id, course_id, material_id, title, summary, estimated_minutes, sections, source, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?)
-         returning *`,
-        [
-          randomUUID(),
-          userId,
-          materialRow.course_id,
-          materialId,
-          lesson.title,
-          lesson.summary,
-          lesson.estimatedMinutes,
-          JSON.stringify(lesson.sections),
-          new Date().toISOString(),
-        ],
-      );
-      if (!row) throw new Error("createLesson failed");
-      return toD1Lesson(row, { flashcardCount: 0 });
     },
 
     async updateLesson(
       lessonId: string,
       lesson: LessonResult,
       source: "ai" | "ai_edited",
-    ): Promise<void> {
+      onlyUnedited = false,
+    ): Promise<boolean> {
       const { userId } = await user();
-      await deps.client.query(
-        "update lessons set title = ?, summary = ?, estimated_minutes = ?, sections = ?, source = ? where id = ? and user_id = ?",
+      const row = await one<{ id: string }>(
+        `update lessons set title = ?, summary = ?, estimated_minutes = ?, sections = ?, source = ?
+         where id = ? and user_id = ? and (? = 0 or source = 'ai')
+         returning id`,
         [
           lesson.title,
           lesson.summary,
@@ -1163,8 +1185,10 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           source,
           lessonId,
           userId,
+          Number(onlyUnedited),
         ],
       );
+      return row !== null;
     },
 
     async getDueFlashcards(courseId?: string): Promise<Flashcard[]> {

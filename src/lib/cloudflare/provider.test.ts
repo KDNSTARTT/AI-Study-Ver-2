@@ -879,6 +879,44 @@ describe("getLessonForMaterial", () => {
 });
 
 describe("createLesson", () => {
+  it("returns the same first lesson to simultaneous callers and stores one row", async () => {
+    seedCourse(USER_A, "c1");
+    seedMaterial(USER_A, "c1", "concurrent-material");
+
+    const [first, second] = await Promise.all([
+      asA.createLesson("concurrent-material", LESSON_RESULT),
+      providerFor(USER_A, "Alice").createLesson("concurrent-material", {
+        ...LESSON_RESULT,
+        title: "Other tab",
+      }),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(db.prepare("select id from lessons where material_id = ?").all("concurrent-material"))
+      .toEqual([{ id: first.id }]);
+  });
+
+  it("selects the earliest owned lesson, breaking ties by ID, and keeps legacy duplicates", async () => {
+    seedCourse(USER_A, "c1");
+    seedMaterial(USER_A, "c1", "legacy-material");
+    seedMaterial(USER_A, "c1", "empty-material");
+    seedCourse(USER_B, "c2");
+    seedMaterial(USER_B, "c2", "foreign-material");
+    seedLesson(USER_B, "c2", "foreign-material", "foreign-lesson");
+    seedLesson(USER_A, "c1", "legacy-material", "legacy-z");
+    seedLesson(USER_A, "c1", "legacy-material", "legacy-b");
+    seedLesson(USER_A, "c1", "legacy-material", "legacy-a");
+    db.prepare("update lessons set created_at = ? where id = ?")
+      .run("2026-11-27T00:00:00Z", "legacy-a");
+
+    expect(await asA.getLinkedLessonIds(["legacy-material", "empty-material", "foreign-material"]))
+      .toEqual({ "legacy-material": "legacy-b" });
+    expect((await asA.getLessonForMaterial("legacy-material"))?.id).toBe("legacy-b");
+    expect((await asA.createLesson("legacy-material", LESSON_RESULT)).title).toBe("Lesson legacy-b");
+    expect(db.prepare("select id from lessons where material_id = ? order by id").all("legacy-material"))
+      .toEqual([{ id: "legacy-a" }, { id: "legacy-b" }, { id: "legacy-z" }]);
+  });
+
   it("inserts an ai lesson under the own material's course and parses sections", async () => {
     seedCourse(USER_A, "c1");
     seedMaterial(USER_A, "c1", "m1");

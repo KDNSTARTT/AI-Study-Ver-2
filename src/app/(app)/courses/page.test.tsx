@@ -36,7 +36,12 @@ vi.mock("next-intl/server", () => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }), notFound: vi.fn() }));
 vi.mock("@/lib/session-profile", () => ({
-  getSessionProvider: () => dataProvider() ?? ({ getCourses, getCourse, getMaterialAnalyses: async () => [] }),
+  getSessionProvider: () => dataProvider() ?? ({
+    getCourses,
+    getCourse,
+    getMaterialAnalyses: async () => [],
+    getLinkedLessonIds: async () => ({}),
+  }),
   getSessionProfile: async () => ({ displayName: "Test account" }),
 }));
 vi.mock("@/components/dashboard/deadline-list", () => ({ default: () => null }));

@@ -1183,6 +1183,12 @@ function removeMockMaterial(id: string) {
   return true;
 }
 
+function findLinkedLesson(materialId: string): Lesson | null {
+  return lessons
+    .filter((lesson) => lesson.materialId === materialId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0] ?? null;
+}
+
 export const mockDataProvider: DataProvider = {
   async getProfile() {
     return derivedProfile();
@@ -1402,13 +1408,22 @@ export const mockDataProvider: DataProvider = {
     return lesson;
   },
 
+  async getLinkedLessonIds(materialIds) {
+    return Object.fromEntries(materialIds.flatMap((materialId) => {
+      const lesson = findLinkedLesson(materialId);
+      return lesson ? [[materialId, lesson.id]] : [];
+    }));
+  },
+
   async getLessonForMaterial(materialId: string): Promise<Lesson | null> {
-    return lessons.find((l) => l.materialId === materialId) ?? null;
+    return findLinkedLesson(materialId);
   },
 
   async createLesson(materialId: string, lesson: LessonResult): Promise<Lesson> {
     const material = materials.find((m) => m.id === materialId);
     if (!material) throw new Error(`Material not found: ${materialId}`);
+    const existing = findLinkedLesson(materialId);
+    if (existing) return existing;
     const created: Lesson = {
       id: `lesson-user-${++userLessonCount}`,
       courseId: material.courseId,
@@ -1429,14 +1444,16 @@ export const mockDataProvider: DataProvider = {
     lessonId: string,
     lesson: LessonResult,
     source: "ai" | "ai_edited",
-  ): Promise<void> {
+    onlyUnedited = false,
+  ): Promise<boolean> {
     const existing = lessons.find((l) => l.id === lessonId);
-    if (!existing) throw new Error(`Lesson not found: ${lessonId}`);
+    if (!existing || (onlyUnedited && existing.source !== "ai")) return false;
     existing.title = lesson.title;
     existing.summary = lesson.summary;
     existing.estimatedMinutes = lesson.estimatedMinutes;
     existing.sections = lesson.sections;
     existing.source = source;
+    return true;
   },
 
   async getDueFlashcards(courseId?: string) {

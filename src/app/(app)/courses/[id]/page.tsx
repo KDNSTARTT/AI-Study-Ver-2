@@ -37,14 +37,12 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
   if (!detail) notFound();
 
   const { course, materials, lessons, accuracyPct, dueCards } = detail;
-  const [t, tMaterials, tCommon] = await Promise.all([
+  const [t, tMaterials, tCommon, lessonIds] = await Promise.all([
     getTranslations("courses"),
     getTranslations("materials"),
     getTranslations("common"),
+    getSessionProvider().getLinkedLessonIds(materials.map((material) => material.id)),
   ]);
-
-  const lessonForMaterial = (materialId: string) =>
-    lessons.find((lesson) => lesson.materialId === materialId);
 
   const ghostTrigger =
     "text-primary hover:bg-primary-soft inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft";
@@ -194,18 +192,15 @@ export default async function CourseDetailPage({ params }: { params: Promise<{ i
             <EmptyState title={t("emptyMaterials")} />
           ) : (
             <div className="flex flex-col">
-              {materials.map((material) => {
-                const lesson = lessonForMaterial(material.id);
-                return (
-                  <MaterialRow
-                    key={material.id}
-                    material={material}
-                    lessonHref={lesson && material.status === "analyzed" ? `/lessons/${lesson.id}?from=course` : undefined}
-                    analysis={analysesByMaterial[material.id]}
-                    canGenerateLesson={material.status === "analyzed" && !lesson}
-                  />
-                );
-              })}
+              {materials.map((material) => (
+                <MaterialRow
+                  key={material.id}
+                  material={material}
+                  lessonId={lessonIds[material.id]}
+                  lessonEntry="course"
+                  analysis={analysesByMaterial[material.id]}
+                />
+              ))}
             </div>
           )}
         </SectionCard>
