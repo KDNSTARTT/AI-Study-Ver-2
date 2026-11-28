@@ -17,6 +17,7 @@ export const MAX_PARSE_MS = 15_000;
 
 /** Page ceiling for one uploaded PDF (audit F4), checked before extraction. */
 export const MAX_PDF_PAGES = 300;
+export const LIBRARY_PDF_PREVIEW_MAX_PAGES = 20;
 
 /** Course field caps applied at the write action (audit F3). */
 export const COURSE_NAME_MAX = 120;

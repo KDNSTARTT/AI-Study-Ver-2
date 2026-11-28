@@ -488,6 +488,11 @@ const CASES: Case[] = [
     expect: (r) => expect(r).toMatchObject({ id: "b-doc", text: "Văn bản của B" }),
   },
   {
+    method: "getLibraryPdfPage",
+    act: (p) => p.getLibraryPdfPage("b-doc", 1),
+    expect: (r) => expect(r).toBeNull(),
+  },
+  {
     // A's wallet is A-scoped: level 1 grants nothing and the rejection writes
     // no rows anywhere — B's world (including the shared counter) stays still.
     method: "downloadLibraryDocument",
@@ -580,7 +585,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(66);
+    expect(coveredMethods).toHaveLength(67);
   });
 
   for (const entry of CASES) {

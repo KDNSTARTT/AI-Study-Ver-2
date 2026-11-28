@@ -38,7 +38,11 @@ function providerFor(
   userId: string,
   displayName: string,
   options?: {
+    client?: D1Client;
     now?: () => Date;
+    deleteLibraryOriginal?: (key: string) => Promise<void>;
+    resolveUser?: () => Promise<{ userId: string; displayName: string }>;
+    readLibraryPreview?: (key: string) => Promise<ReadableStream<Uint8Array> | null>;
     createPresignedGetUrl?: (request: {
       storagePath: string;
       mode: "inline" | "attachment";
@@ -48,8 +52,10 @@ function providerFor(
   },
 ) {
   return createD1DataProvider({
-    client: client(),
-    resolveUser: async () => ({ userId, displayName }),
+    client: options?.client ?? client(),
+    resolveUser: options?.resolveUser ?? (async () => ({ userId, displayName })),
+    readLibraryPreview: options?.readLibraryPreview,
+    deleteLibraryOriginal: options?.deleteLibraryOriginal,
     uploadMaterialFile,
     privateStorage: {
       begin: async (_path, contentType) => contentType,
@@ -2416,7 +2422,7 @@ describe("getLibraryDocument", () => {
     const detail = await asA.getLibraryDocument("lib-txt");
     expect(detail.text).toBe("nội dung txt");
     expect(detail.previewHtml).toBeUndefined();
-    expect(detail.previewUrl).toBeUndefined();
+    expect(detail).not.toHaveProperty("previewUrl");
   });
 
   it("returns the docx document's upload-time HTML as the preview", async () => {
@@ -2424,22 +2430,60 @@ describe("getLibraryDocument", () => {
     const detail = await asA.getLibraryDocument("lib-docx");
     expect(detail.previewHtml).toBe("<p>chuyển đổi</p>");
     expect(detail.text).toBeUndefined();
-    expect(detail.previewUrl).toBeUndefined();
+    expect(detail).not.toHaveProperty("previewUrl");
   });
 
-  it("signs an inline presigned URL for the pdf preview and never for txt", async () => {
+  it("returns a pending or ready page count without signing the original", async () => {
     const presign = vi.fn(async () => "https://r2.example/signed");
     const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presign });
     seedLibraryDoc(USER_A, "lib-pdf", { type: "pdf", storagePath: "a-user/lib-pdf.pdf" });
 
-    const detail = await provider.getLibraryDocument("lib-pdf");
-    expect(detail.previewUrl).toBe("https://r2.example/signed");
-    expect(presign).toHaveBeenCalledWith({
-      storagePath: "a-user/lib-pdf.pdf",
-      mode: "inline",
-      filename: "library-lib-pdf.pdf",
-      expiresInSeconds: 300,
+    expect(await provider.getLibraryDocument("lib-pdf")).not.toHaveProperty("pdfPageCount");
+    db.prepare("insert into library_pdf_previews (document_id, page_count, next_page) values (?, 35, 21)").run("lib-pdf");
+    const ready = await provider.getLibraryDocument("lib-pdf");
+    expect(ready.pdfPageCount).toBe(35);
+    expect(JSON.stringify(ready)).not.toContain("a-user/lib-pdf.pdf");
+    expect(ready).not.toHaveProperty("previewUrl");
+    expect(presign).not.toHaveBeenCalled();
+  });
+
+  it("serves a published PDF owned by another account without credits and denies new pages after removal", async () => {
+    seedLibraryDoc(USER_B, "lib-shared", { type: "pdf" });
+    seedLibraryDoc(USER_B, "lib-txt", { type: "txt" });
+    db.prepare("insert into library_pdf_previews (document_id, page_count, next_page) values (?, 35, 2)").run("lib-shared");
+    const readLibraryPreview = vi.fn(async () => new Response(new Uint8Array([137, 80, 78, 71])).body);
+    const reader = providerFor(USER_A, "Alice", { readLibraryPreview });
+    const guest = providerFor(USER_A, "Alice", {
+      readLibraryPreview,
+      resolveUser: async () => { throw new Error("not signed in"); },
     });
+    await expect(guest.getLibraryPdfPage("lib-shared", 1)).rejects.toThrow("not signed in");
+    expect(await reader.getLibraryPdfPage("lib-shared", 1)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-txt", 1)).toBeNull();
+    db.prepare("update library_pdf_previews set next_page = 21 where document_id = ?").run("lib-shared");
+    expect(await reader.getLibraryPdfPage("lib-shared", 21)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-shared", 20)).not.toBeNull();
+    // Pre-cap checkpoints can already have page 21 on disk. Keep it private.
+    db.prepare("update library_pdf_previews set next_page = 36 where document_id = ?").run("lib-shared");
+    expect(await reader.getLibraryPdfPage("lib-shared", 21)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-shared", 36)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-shared", 0)).toBeNull();
+    expect(await new Response(await reader.getLibraryPdfPage("lib-shared", 1)).bytes()).toEqual(new Uint8Array([137, 80, 78, 71]));
+    expect(readLibraryPreview.mock.calls).toEqual([
+      ["library-previews/pdf/v1/lib-shared/20.png"], ["library-previews/pdf/v1/lib-shared/1.png"],
+    ]);
+    db.prepare("update library_documents set status = 'removed' where id = ?").run("lib-shared");
+    expect(await reader.getLibraryPdfPage("lib-shared", 17)).toBeNull();
+    expect(readLibraryPreview).toHaveBeenCalledTimes(2);
+    expect(downloadRows(USER_A)).toEqual([]);
+  });
+
+  it("returns bounded excerpts without the tail of legacy TXT and DOCX rows", async () => {
+    const start = "Đ".repeat(6_000);
+    seedLibraryDoc(USER_A, "long-txt", { rawText: start + "MARKER" });
+    seedLibraryDoc(USER_A, "long-docx", { type: "docx", previewHtml: `<p><em>${start}MARKER</em></p>` });
+    expect((await asA.getLibraryDocument("long-txt")).text).toBe(start);
+    expect((await asA.getLibraryDocument("long-docx")).previewHtml).toBe(`<p><em>${start}</em></p>`);
   });
 
   it("is shared content: A reads B's published document", async () => {
@@ -2613,6 +2657,65 @@ describe("downloadLibraryDocument (credits wallet)", () => {
     expect(libraryDocRow("lib-b")!.downloads_count).toBe(1);
   });
 
+  it("spends the last credit only once across concurrent requests for different documents", async () => {
+    seedLibraryDoc(USER_B, "lib-other", { type: "txt" });
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    seedGrant(USER_B, "other-wallet", "weekly", "seeded", 5);
+    const options = { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub };
+    const results = await Promise.all([
+      providerFor(USER_A, "Alice", options).downloadLibraryDocument("lib-b"),
+      providerFor(USER_A, "Alice", options).downloadLibraryDocument("lib-other"),
+    ]);
+
+    expect(results.filter((result) => result.ok)).toEqual([{ ok: true, url: "https://r2.example/signed" }]);
+    expect(results.filter((result) => !result.ok)).toMatchObject([
+      { ok: false, reason: "insufficientCredits", wallet: { balance: 0 } },
+    ]);
+    const winner = results[0].ok ? "lib-b" : "lib-other";
+    expect(downloadRows(USER_A)).toEqual([{ document_id: winner }]);
+    expect(downloadRows(USER_B)).toEqual([]);
+    expect(grantRows(USER_A)).toHaveLength(1);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(Number(winner === "lib-b"));
+    expect(libraryDocRow("lib-other")!.downloads_count).toBe(Number(winner === "lib-other"));
+  });
+
+  it("denies a document removed between the preliminary read and the spend", async () => {
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    const signer = vi.fn(async () => {
+        db.prepare("update library_documents set status = 'removed' where id = ?").run("lib-b");
+        return "https://r2.example/signed";
+    });
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: signer });
+
+    await expect(provider.downloadLibraryDocument("lib-b")).rejects.toThrow(/Library document not found/);
+    expect(downloadRows(USER_A)).toEqual([]);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(0);
+    expect(signer).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back the spend if the document counter update fails", async () => {
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    db.exec(`create trigger reject_library_counter before update of downloads_count on library_documents
+      begin select raise(abort, 'counter update failed'); end;`);
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub });
+
+    await expect(provider.downloadLibraryDocument("lib-b")).rejects.toThrow(/counter update failed/);
+    expect(downloadRows(USER_A)).toEqual([]);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(0);
+    expect(presignStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last credit and counter if URL signing fails", async () => {
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    presignStub.mockRejectedValueOnce(new Error("signing unavailable"));
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub });
+    await expect(provider.downloadLibraryDocument("lib-b")).rejects.toThrow(/signing unavailable/);
+    expect(downloadRows(USER_A)).toEqual([]);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(0);
+    expect(await provider.downloadLibraryDocument("lib-b")).toMatchObject({ ok: true });
+    expect(downloadRows(USER_A)).toHaveLength(1);
+  });
+
   it("throws for a missing id and refuses a removed document", async () => {
     seedLibraryDoc(USER_A, "lib-gone", { status: "removed" });
     const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub });
@@ -2744,6 +2847,62 @@ describe("findLibraryDocumentByHash / createLibraryDocument (phase 9c upload)", 
     expect(
       (db.prepare("select count(*) as n from xp_ledger where user_id = ?").get(USER_A) as { n: number }).n,
     ).toBe(0);
+  });
+
+  it("publishes a new PDF and its job together only after the original upload completes", async () => {
+    let finishUpload!: () => void;
+    let uploadStarted!: () => void;
+    const started = new Promise<void>((resolve) => { uploadStarted = resolve; });
+    uploadMaterialFile.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishUpload = resolve;
+      uploadStarted();
+    }));
+    const created = asA.createLibraryDocument(uploadInput({ type: "pdf" }));
+    await started;
+    expect(db.prepare("select user_id, state from library_original_uploads").all())
+      .toEqual([{ user_id: USER_A, state: "uploading" }]);
+    expect(db.prepare("select id from library_documents where type = 'pdf'").all()).toEqual([]);
+    expect(db.prepare("select document_id from library_pdf_previews").all()).toEqual([]);
+    finishUpload();
+    const { id } = await created;
+    expect(libraryDocRow(id)).toMatchObject({ status: "published", type: "pdf" });
+    expect(db.prepare("select document_id, next_page from library_pdf_previews").all())
+      .toEqual([{ document_id: id, next_page: 1 }]);
+    expect(db.prepare("select document_id from library_original_uploads").all()).toEqual([]);
+  });
+
+  it("keeps the orphan key for retry when publish rolls back and R2 delete fails", async () => {
+    const originals = new Set<string>();
+    uploadMaterialFile.mockImplementation(async (key) => { originals.add(key); });
+    const remove = vi.fn<(key: string) => Promise<void>>().mockRejectedValueOnce(new Error("R2 down"));
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, deleteLibraryOriginal: remove });
+    db.exec(`create trigger reject_preview_job before insert on library_pdf_previews
+      begin select raise(abort, 'job insert failed'); end;`);
+    await expect(provider.createLibraryDocument(uploadInput({ type: "pdf" }))).rejects.toThrow(/job insert failed/);
+    const [key] = originals;
+    expect(remove).toHaveBeenCalledWith(key);
+    expect(db.prepare("select user_id, storage_path, state from library_original_uploads").all())
+      .toEqual([{ user_id: USER_A, storage_path: key, state: "cleanup" }]);
+    expect(db.prepare("select id from library_documents where type = 'pdf'").all()).toEqual([]);
+    expect(db.prepare("select document_id from library_pdf_previews").all()).toEqual([]);
+  });
+
+  it("keeps the original when D1 commits publication but its response is lost", async () => {
+    const base = sqliteTransport(db);
+    const losingClient = new D1Client({ accountId: "a", databaseId: "d", apiToken: "t" }, async (url, init) => {
+      const response = await base(url, init);
+      if (typeof init.body === "string" && JSON.parse(init.body).batch?.[0]?.sql.includes("insert into library_documents")) {
+        throw new Error("response lost");
+      }
+      return response;
+    });
+    const remove = vi.fn(async () => {});
+    const provider = providerFor(USER_A, "Alice", { client: losingClient, deleteLibraryOriginal: remove });
+    const { id } = await provider.createLibraryDocument(uploadInput({ type: "pdf" }));
+    expect(libraryDocRow(id)).toMatchObject({ status: "published" });
+    expect(db.prepare("select document_id from library_pdf_previews").all()).toEqual([{ document_id: id }]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(db.prepare("select document_id from library_original_uploads").all()).toEqual([]);
   });
 
   it("caps the XP award at 3 uploads per local day; the 4th stores without XP", async () => {

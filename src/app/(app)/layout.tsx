@@ -12,7 +12,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   ]);
 
   return (
-    <div className="flex min-h-screen max-md:[&:has([data-library-document],[data-study-plan])>aside]:hidden max-md:[&:has([data-library-document],[data-study-plan])_header]:px-3 max-md:[&:has([data-study-plan])_header>div]:flex-wrap">
+    <div className="flex min-h-screen max-md:[&:has([data-library-document])>aside]:hidden max-md:[&:has([data-library-document])_header]:px-3">
       <Sidebar
         name={profile.displayName}
         summary={{
@@ -23,7 +23,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar profile={profile} />
-        <main className="mx-auto w-full max-w-[1280px] flex-1 px-8 pb-10 pt-3 max-md:[&:has([data-library-document],[data-study-plan])]:px-3">{children}</main>
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-8 pb-10 pt-3 max-md:[&:has([data-library-document])]:px-3">{children}</main>
       </div>
     </div>
   );

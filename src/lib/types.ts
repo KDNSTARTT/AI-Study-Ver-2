@@ -388,16 +388,11 @@ export interface LibraryDocumentCard {
   createdAt: string;
 }
 
-/**
- * One library document for the view page. `text` rides on txt documents
- * (the one upload-time extraction), `previewHtml` on docx (the upload-time
- * HTML conversion) and `previewUrl` on pdf (a short-lived presigned GET URL
- * the iframe loads directly from R2). The other fields stay undefined.
- */
+/** Shared library metadata and the format-specific preview excerpt or page count. */
 export interface LibraryDocumentDetail extends LibraryDocumentCard {
   text?: string;
   previewHtml?: string;
-  previewUrl?: string;
+  pdfPageCount?: number;
 }
 
 /**

@@ -550,6 +550,7 @@ export function toLibraryDocumentCard(row: LibraryDocumentRow): LibraryDocumentC
 
 /** The detail read also selects the payload columns the browse list never carries. */
 export type LibraryDocumentDetailRow = LibraryDocumentRow & {
+  pdf_page_count: number | null;
   storage_path: string;
   raw_text: string;
   preview_html: string | null;

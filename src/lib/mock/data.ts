@@ -23,6 +23,7 @@ import {
   pendingDownloadGrants,
   weeklyDripFor,
 } from "../library-wallet";
+import { docxExcerpt, textExcerpt } from "../library-excerpt";
 import { minutesFromElapsed } from "../sessions";
 import { LIBRARY_UPLOAD_DAILY_CAP, MAX_MATERIAL_BYTES, MAX_PRIVATE_STORAGE_BYTES, QUIZ_QUESTION_LIMIT, TUTOR_CONVERSATION_CAP } from "../constants";
 import { PrivateStorageError } from "../private-storage";
@@ -1913,7 +1914,7 @@ export const mockDataProvider: DataProvider = {
         const card = { ...doc } as Partial<LibraryDocumentDetail>;
         delete card.text;
         delete card.previewHtml;
-        delete card.previewUrl;
+        delete card.pdfPageCount;
         return card as LibraryDocumentCard;
       });
   },
@@ -1921,7 +1922,13 @@ export const mockDataProvider: DataProvider = {
   async getLibraryDocument(id: string): Promise<LibraryDocumentDetail> {
     const doc = libraryDocuments.find((d) => d.id === id);
     if (!doc) throw new Error(`Library document not found: ${id}`);
+    if (doc.type === "txt") return { ...doc, text: textExcerpt(doc.text ?? "") };
+    if (doc.type === "docx") return { ...doc, previewHtml: docxExcerpt(doc.previewHtml, doc.text ?? "") };
     return doc;
+  },
+
+  async getLibraryPdfPage(): Promise<null> {
+    return null;
   },
 
   async downloadLibraryDocument(id: string): Promise<LibraryDownloadResult> {

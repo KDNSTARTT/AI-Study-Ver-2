@@ -195,7 +195,7 @@ describe("R2Client", () => {
     expect(url).not.toContain("sk-secret");
   });
 
-  it("keeps the disposition out of the inline preview URL and honors a custom expiry", async () => {
+  it("keeps the disposition out of a generic signed GET and honors a custom expiry", async () => {
     const client = new R2Client(ENV, async () => {
       throw new Error("the presign path must never fetch");
     });
@@ -204,5 +204,18 @@ describe("R2Client", () => {
     const parsed = new URL(url);
     expect(parsed.searchParams.get("X-Amz-Expires")).toBe("60");
     expect(parsed.searchParams.has("response-content-disposition")).toBe(false);
+  });
+
+  it("retrieves a private preview with header signing and handles a missing image", async () => {
+    const sent: Request[] = [];
+    const client = new R2Client(ENV, async (request) => {
+      sent.push(request);
+      return sent.length === 1 ? new Response(new Uint8Array([137, 80, 78, 71])) : new Response(null, { status: 404 });
+    });
+    const image = await client.get("library-previews/pdf/v1/demo/1.png");
+    expect(await image?.bytes()).toEqual(new Uint8Array([137, 80, 78, 71]));
+    expect(new URL(sent[0].url).search).toBe("");
+    expect(sent[0].headers.get("Authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+    expect(await client.get("library-previews/pdf/v1/demo/2.png")).toBeNull();
   });
 });

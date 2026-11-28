@@ -198,6 +198,8 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "created_at",
   ],
   library_downloads: ["id", "user_id", "document_id", "downloaded_at"],
+  library_pdf_previews: ["document_id", "page_count", "next_page", "lease_token", "lease_until", "retry_at", "failures"],
+  library_original_uploads: ["document_id", "user_id", "storage_path", "state", "retry_at"],
   download_grants: ["id", "user_id", "kind", "period_key", "amount", "granted_at"],
   document_reports: ["id", "document_id", "user_id", "created_at"],
 };
@@ -251,6 +253,8 @@ const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
   library_documents_browse_idx: { table: "library_documents", unique: false },
   library_documents_user_created_idx: { table: "library_documents", unique: false },
   library_downloads_user_downloaded_idx: { table: "library_downloads", unique: false },
+  library_pdf_previews_due_idx: { table: "library_pdf_previews", unique: false },
+  library_original_uploads_due_idx: { table: "library_original_uploads", unique: false },
   download_grants_unique_period_idx: { table: "download_grants", unique: true },
   document_reports_document_user_uniq: { table: "document_reports", unique: true },
 };

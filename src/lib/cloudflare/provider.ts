@@ -17,10 +17,13 @@ import type {
   LibraryDocumentUploadInput,
   MaterialInput,
 } from "../data-provider";
-import { TUTOR_CONVERSATION_CAP, LIBRARY_PRESIGN_SECONDS, LIBRARY_UPLOAD_DAILY_CAP, QUIZ_QUESTION_LIMIT } from "../constants";
+import { TUTOR_CONVERSATION_CAP, LIBRARY_PDF_PREVIEW_MAX_PAGES, LIBRARY_PRESIGN_SECONDS, LIBRARY_UPLOAD_DAILY_CAP, QUIZ_QUESTION_LIMIT } from "../constants";
 import { daysUntil } from "../dates";
 import { deriveGaps, GAP_ACCURACY_THRESHOLD, SEVERITY_ORDER } from "../gaps";
 import { scoreFocus } from "../focus";
+import { docxExcerpt, textExcerpt } from "../library-excerpt";
+import { libraryPdfPreviewKey } from "./library-preview-keys";
+import { discardLibraryOriginal, LIBRARY_PUBLICATION_WINDOW_MS } from "./library-originals";
 import { DASHBOARD_DEADLINE_WINDOW_DAYS, courseTimeZone, dashboardSchedule } from "../milestones";
 import {
   XP_PER_LEVEL,
@@ -197,16 +200,16 @@ export interface D1DataProviderDeps {
     contentType: string,
   ) => Promise<void>;
   /**
-   * Signs a short-lived GET URL for a stored object (phase 9c: the library
-   * read path — preview iframe + downloads). Defaults to the real bucket;
-   * tests inject a stub.
+   * Signs a short-lived attachment URL after a credit spend.
    */
   createPresignedGetUrl?: (request: {
     storagePath: string;
-    mode: "inline" | "attachment";
+    mode: "attachment";
     filename: string;
     expiresInSeconds: number;
   }) => Promise<string>;
+  readLibraryPreview?: (key: string) => Promise<ReadableStream<Uint8Array> | null>;
+  deleteLibraryOriginal?: (key: string) => Promise<void>;
   /** Library clock (wallet period keys, grant timestamps); real clock by default. */
   now?: () => Date;
 }
@@ -231,7 +234,7 @@ export async function defaultUploadMaterialFile(
  * not at boot. */
 export async function defaultPresignedGetUrl(request: {
   storagePath: string;
-  mode: "inline" | "attachment";
+  mode: "attachment";
   filename: string;
   expiresInSeconds: number;
 }): Promise<string> {
@@ -241,7 +244,11 @@ export async function defaultPresignedGetUrl(request: {
       "R2 storage is not configured: set CLOUDFLARE_R2_BUCKET, CLOUDFLARE_R2_ACCESS_KEY_ID and CLOUDFLARE_R2_SECRET_ACCESS_KEY",
     );
   }
-  return new R2Client(env).presignedGetUrl(request.storagePath, request);
+  return new R2Client(env).presignedGetUrl(request.storagePath, {
+    disposition: request.mode,
+    filename: request.filename,
+    expiresInSeconds: request.expiresInSeconds,
+  });
 }
 
 const CANONICAL_LESSON_ID = `
@@ -319,6 +326,7 @@ type ImplementedMethods = Pick<
   | "getLibraryCatalog"
   | "getLibraryDocuments"
   | "getLibraryDocument"
+  | "getLibraryPdfPage"
   | "downloadLibraryDocument"
   | "reportLibraryDocument"
   | "findLibraryDocumentByHash"
@@ -495,12 +503,14 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
 
   // ---- download-credits wallet (phase 9c): both sides append-only ----
 
+  const downloadBalanceSql = `(select coalesce(sum(amount), 0) from download_grants where user_id = ?)
+    - (select count(*) from library_downloads where user_id = ?)`;
+
   /** balance = SUM(download_grants.amount) - COUNT(library_downloads), derived
    * from the append-only rows — never a mutable column (the xp_ledger taste). */
   async function downloadBalance(userId: string): Promise<number> {
     const row = await one<{ balance: number }>(
-      `select (select coalesce(sum(amount), 0) from download_grants where user_id = ?)
-         - (select count(*) from library_downloads where user_id = ?) as balance`,
+      `select ${downloadBalanceSql} as balance`,
       [userId, userId],
     );
     return row?.balance ?? 0;
@@ -558,16 +568,25 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
    * rows never surface. */
   async function publishedDocument(
     id: string,
-  ): Promise<{ card: LibraryDocumentCard; storagePath: string; rawText: string; previewHtml: string | null } | null> {
+  ): Promise<{
+    card: LibraryDocumentCard;
+    storagePath: string;
+    rawText: string;
+    previewHtml: string | null;
+    pdfPageCount: number | null;
+  } | null> {
     const row = await one<LibraryDocumentDetailRow>(
       `select d.id, d.school_id, d.subject_id, d.course_code, d.title, d.type,
               d.word_count, d.downloads_count, d.created_at, d.storage_path,
-              d.raw_text, d.preview_html,
+              case when d.type <> 'pdf' then d.raw_text else '' end as raw_text, d.preview_html,
+              p.page_count as pdf_page_count,
               s.name as school_name, s.short_name as school_short_name,
               sub.name as subject_name
        from library_documents d
        join schools s on s.id = d.school_id
        join subjects sub on sub.id = d.subject_id
+       left join library_pdf_previews p on p.document_id = d.id
+         and p.next_page > min(p.page_count, ${LIBRARY_PDF_PREVIEW_MAX_PAGES})
        where d.id = ? and d.status = 'published'`,
       [id],
     );
@@ -577,6 +596,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       storagePath: row.storage_path,
       rawText: row.raw_text,
       previewHtml: row.preview_html ?? null,
+      pdfPageCount: row.pdf_page_count,
     };
   }
 
@@ -1934,20 +1954,29 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       const doc = await publishedDocument(id);
       if (!doc) throw new Error(`Library document not found: ${id}`);
       if (doc.card.type === "txt") {
-        return { ...doc.card, text: doc.rawText };
+        return { ...doc.card, text: textExcerpt(doc.rawText) };
       }
       if (doc.card.type === "docx") {
-        return { ...doc.card, previewHtml: doc.previewHtml ?? undefined };
+        return { ...doc.card, previewHtml: docxExcerpt(doc.previewHtml, doc.rawText) };
       }
-      return {
-        ...doc.card,
-        previewUrl: await createPresignedGetUrl({
-          storagePath: doc.storagePath,
-          mode: "inline",
-          filename: `library-${doc.card.id}.${doc.card.type}`,
-          expiresInSeconds: LIBRARY_PRESIGN_SECONDS,
-        }),
-      };
+      return doc.pdfPageCount ? { ...doc.card, pdfPageCount: doc.pdfPageCount } : doc.card;
+    },
+
+    async getLibraryPdfPage(id: string, page: number): Promise<ReadableStream<Uint8Array> | null> {
+      await user();
+      if (!Number.isSafeInteger(page) || page < 1 || page > LIBRARY_PDF_PREVIEW_MAX_PAGES) return null;
+      const ready = await one<{ id: string }>(
+        `select d.id from library_documents d join library_pdf_previews p on p.document_id = d.id
+         where d.id = ? and d.type = 'pdf' and d.status = 'published'
+           and p.next_page > min(p.page_count, ${LIBRARY_PDF_PREVIEW_MAX_PAGES}) and p.page_count >= ?`,
+        [id, page],
+      );
+      if (!ready) return null;
+      const key = libraryPdfPreviewKey(ready.id, page);
+      if (deps.readLibraryPreview) return deps.readLibraryPreview(key);
+      const env = r2Env();
+      if (!env) throw new Error("R2 storage is not configured");
+      return (await new R2Client(env).get(key))?.body ?? null;
     },
 
     async downloadLibraryDocument(id: string): Promise<LibraryDownloadResult> {
@@ -1955,34 +1984,51 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       const doc = await publishedDocument(id);
       if (!doc) throw new Error(`Library document not found: ${id}`);
 
-      // Lazy grants first, then the balance gate — a level-1 wallet grants
-      // nothing and always lands here on the friendly rejection.
-      let balance = await downloadBalance(userId);
+      const balance = await downloadBalance(userId);
       await ensureDownloadGrants(userId, levelFromXp((await xpTotals(userId)).total), balance);
-      balance = await downloadBalance(userId);
-      if (balance < 1) {
-        return { ok: false, reason: "insufficientCredits", wallet: await walletInfo(userId, balance) };
+      const available = await downloadBalance(userId);
+      if (available < 1) {
+        return { ok: false, reason: "insufficientCredits", wallet: await walletInfo(userId, available) };
       }
 
-      // The spend side stays append-only: one row per download, the counter is
-      // the only UPDATE the feature performs.
-      await deps.client.query(
-        "insert into library_downloads (id, user_id, document_id, downloaded_at) values (?, ?, ?, ?)",
-        [randomUUID(), userId, id, now().toISOString()],
-      );
-      await deps.client.query(
-        "update library_documents set downloads_count = downloads_count + 1 where id = ?",
-        [id],
-      );
-      return {
-        ok: true,
-        url: await createPresignedGetUrl({
-          storagePath: doc.storagePath,
-          mode: "attachment",
-          filename: `library-${id}.${doc.card.type}`,
-          expiresInSeconds: LIBRARY_PRESIGN_SECONDS,
-        }),
-      };
+      // Signing is local. Keep the URL in memory until D1 commits the spend.
+      const url = await createPresignedGetUrl({
+        storagePath: doc.storagePath,
+        mode: "attachment",
+        filename: `library-${id}.${doc.card.type}`,
+        expiresInSeconds: LIBRARY_PRESIGN_SECONDS,
+      });
+
+      const spendId = randomUUID();
+      const [[spend]] = await deps.client.batch([
+        {
+          sql: `insert into library_downloads (id, user_id, document_id, downloaded_at)
+                select ?, ?, id, ? from library_documents
+                where id = ? and status = 'published' and (${downloadBalanceSql}) >= 1
+                returning id`,
+          params: [spendId, userId, now().toISOString(), id, userId, userId],
+        },
+        {
+          sql: `update library_documents set downloads_count = downloads_count + 1
+                where id = ? and exists (
+                  select 1 from library_downloads where id = ? and document_id = ? and user_id = ?
+                )`,
+          params: [id, spendId, id, userId],
+        },
+      ]);
+      if (!spend) {
+        const published = await one<{ id: string }>(
+          "select id from library_documents where id = ? and status = 'published'",
+          [id],
+        );
+        if (!published) throw new Error(`Library document not found: ${id}`);
+        return {
+          ok: false,
+          reason: "insufficientCredits",
+          wallet: await walletInfo(userId, await downloadBalance(userId)),
+        };
+      }
+      return { ok: true, url };
     },
 
     async reportLibraryDocument(id: string): Promise<void> {
@@ -2024,44 +2070,74 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       ]);
       if (!subject) throw new Error(`Subject not found: ${input.subjectId}`);
 
-      // The id is generated up front so the insert carries its FINAL
-      // storage_path — a "" placeholder would race two concurrent uploads
-      // against the UNIQUE (storage_path) index (the Task 7 audit #1). The
-      // createMaterial rollback semantics stay: a failed upload deletes the
-      // row, so no orphans either way.
+      // Store bytes before publishing, so the renderer can always open the original.
       const documentId = randomUUID();
       const storagePath = `library/${documentId}.${input.type}`;
-      const inserted = await one<{ id: string }>(
-        `insert into library_documents
+      await deps.client.query(
+        `insert into library_original_uploads (document_id, user_id, storage_path, state, retry_at)
+         values (?, ?, ?, 'uploading', ?)`,
+        [documentId, userId, storagePath, now().getTime()],
+      );
+      await uploadMaterialFile(storagePath, input.fileBytes, input.contentType ?? "application/octet-stream");
+      await deps.client.query(
+        `update library_original_uploads set state = 'stored', retry_at = ?
+         where document_id = ? and user_id = ? and state = 'uploading'`,
+        [now().getTime() + LIBRARY_PUBLICATION_WINDOW_MS, documentId, userId],
+      );
+      const publication = {
+        sql: `insert into library_documents
            (id, user_id, school_id, subject_id, course_code, title, type, storage_path, file_hash, raw_text, preview_html, word_count, downloads_count, status, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'published', ?)
+         select document_id, user_id, ?, ?, ?, ?, ?, storage_path, ?, ?, ?, ?, 0, 'published', ?
+         from library_original_uploads where document_id = ? and user_id = ? and state = 'stored'
          returning id`,
-        [
-          documentId,
-          userId,
+        params: [
           input.schoolId,
           input.subjectId,
           input.courseCode ?? null,
           input.title,
           input.type,
-          storagePath,
           input.fileHash,
           input.rawText,
           input.previewHtml ?? null,
           input.wordCount,
           now().toISOString(),
+          documentId,
+          userId,
         ],
-      );
-      if (!inserted) throw new Error("createLibraryDocument failed");
+      };
+      const statements = [publication];
+      if (input.type === "pdf") statements.push({
+        sql: `insert into library_pdf_previews (document_id)
+              select id from library_documents where id = ? and user_id = ?`,
+        params: [documentId, userId],
+      });
+      statements.push({
+        sql: "delete from library_original_uploads where document_id = ? and user_id = ? and state = 'stored'",
+        params: [documentId, userId],
+      });
       try {
-        await uploadMaterialFile(
-          storagePath,
-          input.fileBytes,
-          input.contentType ?? "application/octet-stream",
+        const [[published]] = await deps.client.batch(statements);
+        if (!published) throw new Error("Library publication expired");
+      } catch (error) {
+        // The batch may have committed before losing its response. Only a
+        // still-unreferenced reservation can be fenced for deletion.
+        const committed = await one<{ id: string }>(
+          "select id from library_documents where id = ? and user_id = ? and storage_path = ?",
+          [documentId, userId, storagePath],
         );
-      } catch (cause) {
-        await deps.client.query("delete from library_documents where id = ?", [documentId]);
-        throw cause;
+        if (!committed) {
+          const deleteOriginal = deps.deleteLibraryOriginal ?? (async (key: string) => {
+            const env = r2Env();
+            if (!env) throw new Error("R2 storage is not configured");
+            await new R2Client(env).delete(key);
+          });
+          try {
+            await discardLibraryOriginal(deps.client, deleteOriginal, documentId, userId, now().getTime());
+          } catch {
+            // The reservation remains durable for the scheduled recovery.
+          }
+          throw error;
+        }
       }
 
       // The amended XP rule: +10 for an accepted upload, at most 3 per local

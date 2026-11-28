@@ -258,6 +258,7 @@ export interface DataProvider {
   getLibraryDocuments(filter?: LibraryDocumentFilter, page?: LibraryDocumentPaging): Promise<LibraryDocumentCard[]>;
   /** Throws when the id does not exist or the document is not published. */
   getLibraryDocument(id: string): Promise<LibraryDocumentDetail>;
+  getLibraryPdfPage(id: string, page: number): Promise<ReadableStream<Uint8Array> | null>;
   /**
    * Credits-gated download. Lazily grants the wallet first (level-up bundles
    * for every level ≤ current + the current week's drip, skipped in full —
