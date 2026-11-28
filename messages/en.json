@@ -666,7 +666,11 @@
     "attempts": "{count} picks",
     "xpEarned": "+{count} XP",
     "playAgain": "Play again",
-    "backToHub": "Back to mini games"
+    "backToHub": "Back to mini games",
+    "scopeLabel": "Course",
+    "allCourses": "All courses",
+    "unavailableScope": "This course is unavailable for your account. Pick another course to play.",
+    "unavailableCourse": "Unavailable course"
   },
   "auth": {
     "signInTitle": "Sign in",
