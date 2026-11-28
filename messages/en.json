@@ -269,7 +269,6 @@
     "empty": "No cards are due.",
     "emptyHint": "Study something new or come back later.",
     "done": "Today's review is finished.",
-    "doneHint": "Cards were rescheduled. This is sample data and resets on reload.",
     "backToDashboard": "Back to dashboard",
     "reviewAgain": "Keep reviewing",
     "deckTitle": "This lesson's deck",

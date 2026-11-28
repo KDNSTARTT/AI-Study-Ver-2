@@ -14,21 +14,20 @@ import { getSessionProvider } from "@/lib/session-profile";
 export default async function FlashcardsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ course?: string; topic?: string; lesson?: string }>;
+  searchParams: Promise<{ course?: string; topic?: string }>;
 }) {
-  const { course, topic, lesson } = await searchParams;
+  const { course, topic } = await searchParams;
   const courseFilter = course?.trim() || undefined;
   const topicFilter = topic?.trim();
-  const lessonFilter = lesson?.trim() || undefined;
   const [cards, courses, t] = await Promise.all([
     getSessionProvider().getDueFlashcards(courseFilter),
     getSessionProvider().getCourses(),
     getTranslations("flashcards"),
   ]);
   const courseNames = Object.fromEntries(courses.map((c) => [c.id, c.name]));
-  const filtered = cards.filter((card) =>
-    (!topicFilter || card.topic.trim() === topicFilter) && (!lessonFilter || card.lessonId === lessonFilter),
-  );
+  const filtered = topicFilter
+    ? cards.filter((card) => card.topic.trim() === topicFilter)
+    : cards;
   const emptyState = (
     <section className="card">
       {topicFilter ? (
@@ -62,7 +61,7 @@ export default async function FlashcardsPage({
         count={t("countDue", { count: filtered.length })}
       />
       <FlashcardReview
-        key={JSON.stringify([courseFilter, topicFilter || undefined, lessonFilter])}
+        key={JSON.stringify([courseFilter, topicFilter || undefined])}
         cards={filtered}
         courseNames={courseNames}
         emptyState={emptyState}
