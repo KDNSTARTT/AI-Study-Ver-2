@@ -70,7 +70,7 @@ describe("analyzeMaterialAction", () => {
 
     expect(result).toEqual({ ok: false, error: "aiFailed" });
     expect(updateMaterialStatus).toHaveBeenNthCalledWith(1, "m1", "processing");
-    expect(updateMaterialStatus).toHaveBeenNthCalledWith(2, "m1", "error", "AI provider returned 500: boom");
+    expect(updateMaterialStatus).toHaveBeenNthCalledWith(2, "m1", "error", "aiFailed");
   });
 
   it("does not crash and logs when the error-status write itself fails", async () => {
@@ -84,7 +84,7 @@ describe("analyzeMaterialAction", () => {
     const result = await analyzeMaterialAction("m1");
 
     expect(result).toEqual({ ok: false, error: "aiFailed" });
-    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledTimes(2);
     expect(String(logged.mock.calls[0][0])).toContain("analyzeMaterialAction");
     logged.mockRestore();
   });

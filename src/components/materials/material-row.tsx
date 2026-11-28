@@ -157,10 +157,10 @@ export default function MaterialRow({
               </Fragment>
             ))}
           </div>
-          {material.status === "error" && material.errorMessage && (
+          {material.status === "error" && !actionError && (
             <div className="text-red mt-1 flex items-center gap-1 text-[12px] font-bold">
               <WarningCircle size={13} aria-hidden />
-              {material.errorMessage}
+              {t(material.errorMessage === "parseFail" ? "parseFail" : "aiFailed")}
             </div>
           )}
         </div>

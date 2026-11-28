@@ -219,7 +219,7 @@
     "analysisKeywords": "Keywords",
     "analysisReviewQuestions": "Review questions",
     "analyzeNoText": "This material has no extracted text to analyze.",
-    "aiFailed": "AI analysis failed, see the material status for details.",
+    "aiFailed": "AI could not complete the request. Please try again.",
     "createLesson": "Create lesson",
     "creating": "Generating",
     "noAnalysis": "This material must be analyzed before generating a lesson."

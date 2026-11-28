@@ -219,7 +219,7 @@
     "analysisKeywords": "Từ khóa",
     "analysisReviewQuestions": "Câu hỏi tự ôn",
     "analyzeNoText": "Tài liệu chưa có nội dung để phân tích.",
-    "aiFailed": "AI phân tích thất bại, xem chi tiết ở trạng thái tài liệu.",
+    "aiFailed": "AI chưa xử lý được yêu cầu. Vui lòng thử lại.",
     "createLesson": "Tạo bài học",
     "creating": "Đang tạo",
     "noAnalysis": "Tài liệu cần được phân tích trước khi tạo bài học."

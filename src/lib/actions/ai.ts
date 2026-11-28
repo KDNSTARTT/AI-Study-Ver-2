@@ -106,7 +106,8 @@ export async function analyzeMaterialAction(materialId: string): Promise<Analyze
       0,
       MAX_ERROR_MESSAGE,
     );
-    await provider.updateMaterialStatus(id, "error", message).catch((statusError: unknown) => {
+    console.error(`[analyzeMaterialAction] analysis failed for material ${id}: ${message}`);
+    await provider.updateMaterialStatus(id, "error", "aiFailed").catch((statusError: unknown) => {
       // If even the error-status write fails, the row would stay "processing"
       // forever; surface that to the server log instead of swallowing it.
       console.error(`[analyzeMaterialAction] could not record the error state of material ${id}:`, statusError);
