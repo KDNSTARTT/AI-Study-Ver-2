@@ -11,6 +11,37 @@ const SCHEMA_PATH = fileURLToPath(
   new URL("../../../cloudflare/d1/schema.sql", import.meta.url),
 );
 
+it("upgrades existing plan items without changing their manual status", () => {
+  const db = new Database(":memory:");
+  try {
+    db.pragma("foreign_keys = ON");
+    db.exec(`
+      create table lessons (id text primary key);
+      create table quizzes (id text primary key);
+      create table study_plan_entries (
+        id text primary key, activity text not null, status text not null
+      );
+      insert into study_plan_entries values ('legacy-done', 'review', 'done');
+      insert into study_plan_entries values ('planned-quiz', 'quiz', 'planned');
+      insert into quizzes values ('linked-quiz');
+    `);
+    db.exec(readFileSync(new URL("../../../cloudflare/d1/upgrade-phase10-task12.sql", import.meta.url), "utf8"));
+    const read = db.prepare("select status, lesson_id, quiz_id, completed_automatically from study_plan_entries where id = ?");
+    expect(read.get("legacy-done")).toEqual({
+      status: "done", lesson_id: null, quiz_id: null, completed_automatically: 0,
+    });
+    db.exec(`
+      update study_plan_entries set quiz_id = 'linked-quiz', status = 'done', completed_automatically = 1 where id = 'planned-quiz';
+      delete from quizzes where id = 'linked-quiz';
+    `);
+    expect(read.get("planned-quiz")).toEqual({
+      status: "done", lesson_id: null, quiz_id: null, completed_automatically: 1,
+    });
+  } finally {
+    db.close();
+  }
+});
+
 const TABLE_COLUMNS: Record<string, string[]> = {
   users: ["id", "email", "password_hash", "full_name", "created_at", "email_verified"],
   auth_sessions: ["id", "user_id", "token_hash", "created_at", "expires_at"],
@@ -154,6 +185,9 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     "planned_minutes",
     "status",
     "created_at",
+    "lesson_id",
+    "quiz_id",
+    "completed_automatically",
   ],
   study_sessions: [
     "id",
@@ -235,6 +269,8 @@ const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
   tasks_user_deadline_idx: { table: "tasks", unique: false },
   study_plan_entries_course_id_idx: { table: "study_plan_entries", unique: false },
   study_plan_entries_user_date_idx: { table: "study_plan_entries", unique: false },
+  study_plan_entries_lesson_link_idx: { table: "study_plan_entries", unique: false },
+  study_plan_entries_quiz_link_idx: { table: "study_plan_entries", unique: false },
   study_sessions_course_id_idx: { table: "study_sessions", unique: false },
   study_sessions_user_started_idx: { table: "study_sessions", unique: false },
   xp_ledger_user_awarded_idx: { table: "xp_ledger", unique: false },

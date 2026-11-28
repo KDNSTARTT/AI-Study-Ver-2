@@ -52,7 +52,7 @@ export default async function LessonPage({
 
   return (
     <div className="flex flex-col gap-[18px]">
-      <LessonReadTracker courseId={lesson.courseId} />
+      <LessonReadTracker key={lesson.id} courseId={lesson.courseId} lessonId={lesson.id} />
 
       <Link
         href={backHref}

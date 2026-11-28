@@ -380,11 +380,19 @@ create table study_plan_entries (
   course_id text references courses (id) on delete set null,
   planned_minutes integer not null default 30,
   status text not null default 'planned' check (status in ('planned', 'done', 'missed')),
-  created_at text not null
+  created_at text not null,
+  lesson_id text references lessons (id) on delete set null
+    check (lesson_id is null or activity in ('lesson', 'flashcards')),
+  quiz_id text references quizzes (id) on delete set null
+    check (quiz_id is null or (activity = 'quiz' and lesson_id is null)),
+  completed_automatically integer not null default 0
+    check (completed_automatically = 0 or (completed_automatically = 1 and status = 'done'))
 );
 
 create index study_plan_entries_course_id_idx on study_plan_entries (course_id);
 create index study_plan_entries_user_date_idx on study_plan_entries (user_id, date);
+create index study_plan_entries_lesson_link_idx on study_plan_entries (lesson_id) where lesson_id is not null;
+create index study_plan_entries_quiz_link_idx on study_plan_entries (quiz_id) where quiz_id is not null;
 
 -- ============================================================ study_sessions (append-only)
 

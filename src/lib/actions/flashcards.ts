@@ -12,7 +12,7 @@ export async function rateFlashcardAction(
   rating: string,
 ): Promise<{ ok: boolean }> {
   if (!RATINGS.includes(rating as SrsRating)) return { ok: false };
-  await getDataProvider().rateFlashcard(cardId, rating as SrsRating);
+  if (await getDataProvider().rateFlashcard(cardId, rating as SrsRating)) revalidatePath("/plan");
   return { ok: true };
 }
 

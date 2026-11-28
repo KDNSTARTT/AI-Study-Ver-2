@@ -172,11 +172,31 @@ export type PlanEntryStatus = "planned" | "done" | "missed";
 export interface StudyPlanEntry {
   id: string;
   date: string;
+  calendarDay?: string;
   activity: PlanActivity;
   title: string;
   courseId?: string;
   plannedMinutes: number;
   status: PlanEntryStatus;
+  targetId?: string;
+  completedAutomatically?: boolean;
+}
+
+export interface StudyPlanInput {
+  id?: string;
+  title: string;
+  date: string;
+  activity: PlanActivity;
+  courseId?: string;
+  plannedMinutes: number;
+  targetId?: string;
+}
+
+export interface StudyPlanTarget {
+  id: string;
+  courseId: string;
+  title: string;
+  activity: Exclude<PlanActivity, "review">;
 }
 
 export type SessionKind = "lesson" | "flashcards" | "quiz" | "review" | "minigame";

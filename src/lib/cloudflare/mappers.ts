@@ -178,6 +178,9 @@ export interface StudyPlanEntryRow {
   date: string;
   planned_minutes: number;
   status: string;
+  lesson_id?: string | null;
+  quiz_id?: string | null;
+  completed_automatically?: number;
 }
 
 export interface StudySessionRow {
@@ -335,8 +338,11 @@ export function toPlanEntry(row: StudyPlanEntryRow): StudyPlanEntry {
     activity: row.activity as StudyPlanEntry["activity"],
     title: row.title,
     date: dayIso(row.date),
+    calendarDay: row.date.slice(0, 10),
     plannedMinutes: row.planned_minutes,
     status: row.status as PlanEntryStatus,
+    targetId: row.quiz_id ?? row.lesson_id ?? undefined,
+    completedAutomatically: row.completed_automatically === 1 || undefined,
   };
 }
 

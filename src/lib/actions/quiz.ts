@@ -174,6 +174,7 @@ export async function submitQuizAttemptAction(
       }
     }
     revalidatePath(`/quiz/${id}`);
+    revalidatePath("/plan");
     return { ok: true, attempt };
   } catch {
     return { ok: false, error: "unknown" };

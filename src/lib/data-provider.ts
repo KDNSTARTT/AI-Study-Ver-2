@@ -25,6 +25,8 @@ import type {
   Subject,
   SrsRating,
   StudyPlanEntry,
+  StudyPlanInput,
+  StudyPlanTarget,
   StudySession,
   Task,
   TutorConversation,
@@ -161,7 +163,7 @@ export interface DataProvider {
   /** deck regeneration helper: removes only the unedited "ai" cards of the lesson (user edits are kept) */
   deleteAiFlashcardsByLesson(lessonId: string): Promise<void>;
   /** mock-phase mutation: advances the in-memory SRS state of one card (lost on server restart) */
-  rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;
+  rateFlashcard(cardId: string, rating: SrsRating): Promise<boolean>;
   getQuiz(id: string): Promise<Quiz>;
   /** the single quiz of one lesson; null when the lesson has no quiz yet */
   getQuizForLesson(lessonId: string): Promise<Quiz | null>;
@@ -199,7 +201,9 @@ export interface DataProvider {
   /** mock-phase mutation: flips a task status in memory (lost on server restart) */
   setTaskStatus(taskId: string, status: Task["status"]): Promise<void>;
   getStudyPlan(): Promise<StudyPlanEntry[]>;
-  /** mock-phase mutation: flips a plan entry status in memory (lost on server restart) */
+  getStudyPlanTargets(): Promise<StudyPlanTarget[]>;
+  saveStudyPlanEntry(input: StudyPlanInput): Promise<boolean>;
+  /** Sets the status of an unlinked, manually tracked plan entry. */
   setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void>;
   getProgress(): Promise<ProgressData>;
   /**
@@ -208,7 +212,7 @@ export interface DataProvider {
    * derives started_at from the clamped duration (the client clock is
    * untrusted). The returned id is the award event key (see awardXp).
    */
-  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string }): Promise<StudySession>;
+  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string; lessonId?: string }): Promise<StudySession>;
   /**
    * Awards the XP rule for one study event: appends one xp_ledger row (amount
    * from the rule table) and refreshes the profiles cache columns. The

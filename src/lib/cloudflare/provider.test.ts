@@ -1841,6 +1841,93 @@ describe("getStudyPlan / setPlanEntryStatus", () => {
   });
 });
 
+describe("linked study-plan entries", () => {
+  const date = "2026-11-29";
+  const at = "2026-11-28T18:00:00.000Z"; // Next calendar day in Vietnam.
+  const due = "2026-11-28T17:00:00.000Z";
+  const plan = { title: "Practice", date, plannedMinutes: 20, courseId: "mine" };
+  const viewer = () => providerFor(USER_A, "Alice", { now: () => new Date(at) });
+
+  function content() {
+    seedCourse(USER_A, "mine");
+    seedMaterial(USER_A, "mine", "material");
+    seedLesson(USER_A, "mine", "material", "lesson");
+    seedQuiz(USER_A, "mine", "lesson", "quiz");
+    seedQuiz(USER_A, "mine", "lesson", "other");
+    seedCard(USER_A, "mine", "lesson", "first", due);
+    seedCard(USER_A, "mine", "lesson", "last", due);
+  }
+
+  it("offers owned targets, rejects foreign links, and allows unlinking an open item", async () => {
+    content();
+    seedCourse(USER_B, "foreign");
+    seedQuiz(USER_B, "foreign", null, "foreign-quiz");
+    const provider = viewer();
+    const all = await provider.getStudyPlanTargets();
+    expect(all.map(({ id, activity }) => [id, activity])).toEqual(expect.arrayContaining([
+      ["lesson", "lesson"], ["lesson", "flashcards"], ["quiz", "quiz"],
+    ]));
+    expect(all.some(({ id }) => id === "foreign-quiz")).toBe(false);
+    expect(await provider.saveStudyPlanEntry({ ...plan, activity: "quiz", targetId: "foreign-quiz" })).toBe(false);
+    expect(await provider.saveStudyPlanEntry({ ...plan, activity: "quiz", targetId: "quiz" })).toBe(true);
+    const [entry] = await provider.getStudyPlan();
+    expect(entry.targetId).toBe("quiz");
+    await provider.setPlanEntryStatus(entry.id, "done");
+    expect((await provider.getStudyPlan())[0].status).toBe("planned");
+    expect(await provider.saveStudyPlanEntry({ ...plan, id: entry.id, activity: "quiz" })).toBe(true);
+    await provider.setPlanEntryStatus(entry.id, "done");
+    expect((await provider.getStudyPlan())[0]).toMatchObject({ status: "done", targetId: undefined });
+  });
+
+  it("completes one due entry for an accepted submission, including a low score, and leaves other items alone", async () => {
+    content();
+    const provider = viewer();
+    for (const [title, scheduled, targetId] of [
+      ["today", date, "quiz"], ["previous", "2026-11-28", "quiz"], ["future", "2026-11-30", "quiz"],
+      ["other", date, "other"], ["manual", date, undefined],
+    ] as const) await provider.saveStudyPlanEntry({ ...plan, title, date: scheduled, activity: "quiz", targetId });
+    const attempt = { quizId: "quiz", quizVersion: 0, courseId: "mine", scorePct: 0, correctCount: 0, totalCount: 1, perQuestion: [] };
+    const entries = async () => Object.fromEntries((await provider.getStudyPlan()).map((entry) => [entry.title, entry]));
+    expect(await provider.insertQuizAttempt({ ...attempt, quizVersion: 1 })).toBeNull();
+    expect((await entries()).today.status).toBe("planned");
+    expect(await provider.insertQuizAttempt(attempt)).not.toBeNull();
+    let result = await entries();
+    expect(result.today).toMatchObject({ status: "done", completedAutomatically: true });
+    for (const title of ["previous", "future", "other", "manual"]) expect(result[title].status).toBe("planned");
+    await provider.setPlanEntryStatus(result.today.id, "planned");
+    expect((await entries()).today.status).toBe("done");
+    await provider.deleteCourse("mine");
+    result = await entries();
+    expect(result.today).toMatchObject({ status: "done", completedAutomatically: true, targetId: undefined });
+    expect(result.future).toMatchObject({ status: "planned", targetId: undefined, courseId: undefined });
+  });
+
+  it("requires a qualified lesson read and the last due card of the exact deck", async () => {
+    content();
+    const provider = viewer();
+    await provider.saveStudyPlanEntry({ ...plan, activity: "lesson", targetId: "lesson" });
+    await provider.saveStudyPlanEntry({ ...plan, activity: "flashcards", targetId: "lesson" });
+    const status = async (activity: string) => (await provider.getStudyPlan()).find((entry) => entry.activity === activity)?.status;
+    await provider.recordStudySession({ kind: "lesson", courseId: "mine", elapsedMs: 1_000, lessonId: "lesson" });
+    expect(await status("lesson")).toBe("planned");
+    await provider.recordStudySession({ kind: "lesson", courseId: "mine", elapsedMs: 60_000, lessonId: "lesson" });
+    expect(await status("lesson")).toBe("done");
+    await provider.rateFlashcard("first", "good");
+    await provider.rateFlashcard("last", "again");
+    expect(await status("flashcards")).toBe("planned");
+    await provider.rateFlashcard("last", "good");
+    expect(await status("flashcards")).toBe("done");
+  });
+
+  it("replans a missed item if the learner reschedules its date", async () => {
+    content();
+    seedPlanEntry(USER_A, "missed", "mine", "2026-11-28", "missed", 20);
+    const provider = viewer();
+    expect(await provider.saveStudyPlanEntry({ ...plan, id: "missed", activity: "lesson", targetId: "lesson" })).toBe(true);
+    expect((await provider.getStudyPlan())[0]).toMatchObject({ status: "planned", targetId: "lesson", calendarDay: date });
+  });
+});
+
 // ---------- getProgress ----------
 
 describe("getProgress", () => {

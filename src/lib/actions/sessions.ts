@@ -6,7 +6,7 @@ import { getDataProvider } from "@/lib/data-provider";
 import { xpEventKey } from "@/lib/gamification";
 import type { SessionKind } from "@/lib/types";
 
-const KINDS: SessionKind[] = ["lesson", "review", "minigame"];
+const KINDS: SessionKind[] = ["lesson", "flashcards", "quiz", "review", "minigame"];
 
 /**
  * Records one client-measured study session and awards its XP (every session

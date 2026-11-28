@@ -40,7 +40,7 @@ import {
   pendingDownloadGrants,
   weeklyDripFor,
 } from "../library-wallet";
-import { minutesFromElapsed } from "../sessions";
+import { LESSON_READ_MIN_MS, minutesFromElapsed } from "../sessions";
 import { applyRating } from "../srs";
 import {
   toCourse,
@@ -86,6 +86,7 @@ import { R2Client } from "./r2-client";
 import { deleteStudyContent } from "./deletion";
 import { PrivateFiles, type PrivateFileStorage } from "./private-files";
 import { indexSavedTutorMaterial, searchTutorPassages } from "./tutor-passages";
+import { completePlanEntry, savePlanEntry } from "./study-plan";
 import type {
   Course,
   CourseDetail,
@@ -111,6 +112,8 @@ import type {
   SessionKind,
   SrsRating,
   StudyPlanEntry,
+  StudyPlanInput,
+  StudyPlanTarget,
   StudySession,
   Task,
   TutorConversation,
@@ -314,6 +317,8 @@ type ImplementedMethods = Pick<
   | "setTaskStatus"
   | "getStudyPlan"
   | "setPlanEntryStatus"
+  | "getStudyPlanTargets"
+  | "saveStudyPlanEntry"
   | "getProgress"
   | "getTutorConversations"
   | "getTutorConversation"
@@ -1394,26 +1399,32 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       perQuestion: QuizAttempt["perQuestion"];
     }): Promise<QuizAttempt | null> {
       const { userId } = await user();
+      const attemptId = randomUUID();
+      const completedAt = now();
       // Check against the same version used for scoring, inside the insert.
-      const row = await one<D1QuizAttemptRow>(
-        `insert into quiz_attempts (id, user_id, quiz_id, course_id, score_pct, correct_count, total_count, per_question, completed_at)
+      const [[result]] = await deps.client.batch([{
+        sql: `insert into quiz_attempts (id, user_id, quiz_id, course_id, score_pct, correct_count, total_count, per_question, completed_at)
          select ?, q.user_id, q.id, q.course_id, ?, ?, ?, ?, ?
          from quizzes q join courses c on c.id = q.course_id and c.user_id = q.user_id
          where q.id = ? and q.course_id = ? and q.user_id = ? and q.version = ?
          returning *`,
-        [
-          randomUUID(),
+        params: [
+          attemptId,
           input.scorePct,
           input.correctCount,
           input.totalCount,
           JSON.stringify(input.perQuestion),
-          new Date().toISOString(),
+          completedAt.toISOString(),
           input.quizId,
           input.courseId,
           userId,
           input.quizVersion,
         ],
-      );
+      }, completePlanEntry(userId, input.courseId, "quiz", input.quizId, completedAt, {
+        sql: "exists (select 1 from quiz_attempts where id = ? and user_id = ?)",
+        params: [attemptId, userId],
+      })]);
+      const row = result as D1QuizAttemptRow | undefined;
       return row ? toD1QuizAttempt(row) : null;
     },
 
@@ -1496,18 +1507,34 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       kind: SessionKind;
       elapsedMs: number;
       courseId?: string;
+      lessonId?: string;
     }): Promise<StudySession> {
       const { userId } = await user();
       const minutes = minutesFromElapsed(input.elapsedMs);
-      const startedAt = new Date(Date.now() - minutes * 60_000).toISOString();
+      const completedAt = now();
+      const startedAt = new Date(completedAt.getTime() - minutes * 60_000).toISOString();
       const courseId = input.courseId ?? null;
-      const row = await one<StudySessionRow>(
-        `insert into study_sessions (id, user_id, course_id, kind, started_at, minutes)
+      const sessionId = randomUUID();
+      const insert = {
+        sql: `insert into study_sessions (id, user_id, course_id, kind, started_at, minutes)
          select ?, ?, ?, ?, ?, ?
          where ? is null or exists (select 1 from courses where id = ? and user_id = ?)
          returning *`,
-        [randomUUID(), userId, courseId, input.kind, startedAt, minutes, courseId, courseId, userId],
-      );
+        params: [sessionId, userId, courseId, input.kind, startedAt, minutes, courseId, courseId, userId],
+      };
+      let row: StudySessionRow | undefined | null;
+      if (input.kind === "lesson" && courseId && input.lessonId && input.elapsedMs >= LESSON_READ_MIN_MS) {
+        const [[result]] = await deps.client.batch([insert,
+          completePlanEntry(userId, courseId, "lesson", input.lessonId, completedAt, {
+            sql: `exists (select 1 from study_sessions where id = ? and user_id = ?)
+                  and exists (select 1 from lessons where id = ? and course_id = ? and user_id = ?)`,
+            params: [sessionId, userId, input.lessonId, courseId, userId],
+          }),
+        ]);
+        row = result as StudySessionRow | undefined;
+      } else {
+        row = await one<StudySessionRow>(insert.sql, insert.params);
+      }
       if (!row) throw new Error(`Parent course not found: ${courseId}`);
       return toStudySession(row);
     },
@@ -1656,6 +1683,25 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       return data.map(toPlanEntry);
     },
 
+    async getStudyPlanTargets(): Promise<StudyPlanTarget[]> {
+      const { userId } = await user();
+      return all<StudyPlanTarget>(
+        `select id, course_id as courseId, title, 'lesson' as activity from lessons where user_id = ?
+         union all
+         select l.id, l.course_id, l.title, 'flashcards' from lessons l where l.user_id = ?
+           and exists (select 1 from flashcards f where f.lesson_id = l.id and f.user_id = l.user_id and f.course_id = l.course_id)
+         union all
+         select id, course_id, title, 'quiz' from quizzes where user_id = ?
+         order by title, id`,
+        [userId, userId, userId],
+      );
+    },
+
+    async saveStudyPlanEntry(input: StudyPlanInput): Promise<boolean> {
+      const { userId } = await user();
+      return savePlanEntry(deps.client, userId, input, now());
+    },
+
     async getProgress(): Promise<ProgressData> {
       const { userId } = await user();
 
@@ -1730,16 +1776,17 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       };
     },
 
-    async rateFlashcard(cardId: string, rating: SrsRating): Promise<void> {
+    async rateFlashcard(cardId: string, rating: SrsRating): Promise<boolean> {
       const { userId } = await user();
       const card = await one<
-        Pick<FlashcardRow, "ease" | "interval_days" | "due_at" | "reps" | "lapses">
+        Pick<FlashcardRow, "ease" | "interval_days" | "due_at" | "reps" | "lapses" | "course_id" | "lesson_id">
       >(
-        "select ease, interval_days, due_at, reps, lapses from flashcards where id = ? and user_id = ?",
+        "select ease, interval_days, due_at, reps, lapses, course_id, lesson_id from flashcards where id = ? and user_id = ?",
         [cardId, userId],
       );
       if (!card) throw new Error(`Flashcard not found: ${cardId}`);
 
+      const ratedAt = now();
       const next = applyRating(
         {
           ease: card.ease,
@@ -1749,12 +1796,29 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           lapses: card.lapses,
         },
         rating,
+        ratedAt,
       );
 
-      await deps.client.query(
-        "update flashcards set ease = ?, interval_days = ?, due_at = ?, reps = ?, lapses = ? where id = ? and user_id = ?",
-        [next.ease, next.intervalDays, next.dueAt, next.reps, next.lapses, cardId, userId],
-      );
+      const update = {
+        sql: "update flashcards set ease = ?, interval_days = ?, due_at = ?, reps = ?, lapses = ? where id = ? and user_id = ?",
+        params: [next.ease, next.intervalDays, next.dueAt, next.reps, next.lapses, cardId, userId],
+      };
+      const due = ratedAt.toISOString();
+      if (card.lesson_id && rating !== "again" && card.due_at <= due && next.dueAt > due) {
+        // Check the due set inside the same batch as the rating. Concurrent
+        // taps on a now-rescheduled card cannot complete a second plan item.
+        const [completed] = await deps.client.batch([
+          completePlanEntry(userId, card.course_id, "flashcards", card.lesson_id, ratedAt, {
+            sql: `exists (select 1 from flashcards where id = ? and user_id = ? and course_id = ? and lesson_id = ? and due_at <= ?)
+                  and not exists (select 1 from flashcards where id <> ? and user_id = ? and course_id = ? and lesson_id = ? and due_at <= ?)`,
+            params: [cardId, userId, card.course_id, card.lesson_id, due, cardId, userId, card.course_id, card.lesson_id, due],
+          }),
+          update,
+        ]);
+        return completed.length > 0;
+      }
+      await deps.client.query(update.sql, update.params);
+      return false;
     },
 
     async setTaskStatus(taskId: string, status: Task["status"]): Promise<void> {
@@ -1769,7 +1833,8 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     async setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void> {
       const { userId } = await user();
       await deps.client.query(
-        "update study_plan_entries set status = ? where id = ? and user_id = ?",
+        `update study_plan_entries set status = ? where id = ? and user_id = ?
+           and lesson_id is null and quiz_id is null and completed_automatically = 0`,
         [status, entryId, userId],
       );
     },

@@ -287,6 +287,7 @@ const CASES: Case[] = [
   },
   { method: "getTasks", act: (p) => p.getTasks(), expect: (r) => expect(r).toEqual([]) },
   { method: "getStudyPlan", act: (p) => p.getStudyPlan(), expect: (r) => expect(r).toEqual([]) },
+  { method: "getStudyPlanTargets", act: (p) => p.getStudyPlanTargets(), expect: (r) => expect(r).toEqual([]) },
   {
     method: "getProgress",
     act: (p) => p.getProgress(),
@@ -454,6 +455,13 @@ const CASES: Case[] = [
   { method: "setGapStatus", act: (p) => p.setGapStatus("b-gap", "mastered") },
   { method: "setTaskStatus", act: (p) => p.setTaskStatus("b-task", "done") },
   { method: "setPlanEntryStatus", act: (p) => p.setPlanEntryStatus("b-plan", "done") },
+  {
+    method: "saveStudyPlanEntry",
+    act: (p) => p.saveStudyPlanEntry({
+      id: "b-plan", title: "Foreign edit", date: "2026-11-29", activity: "quiz", plannedMinutes: 20,
+    }),
+    expect: (r) => expect(r).toBe(false),
+  },
   { method: "renameTutorConversation", act: (p) => p.renameTutorConversation("b-conv", "đổi trộm") },
   {
     method: "setTutorConversationArchived",
@@ -585,7 +593,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(67);
+    expect(coveredMethods).toHaveLength(69);
   });
 
   for (const entry of CASES) {
