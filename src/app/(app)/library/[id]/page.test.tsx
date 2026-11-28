@@ -143,6 +143,58 @@ describe("LibraryDocumentPage", () => {
     expect(screen.queryByRole("img")).toBeNull();
   });
 
+  it("keeps the zoom across page changes, clamps both ends and resets to fit", async () => {
+    getLibraryDocument.mockResolvedValue({ ...BASE, type: "pdf", pdfPageCount: 3 });
+    await renderPage("doc-1");
+    const zoomOut = screen.getByRole<HTMLButtonElement>("button", { name: "previewZoomOut" });
+    const zoomIn = screen.getByRole<HTMLButtonElement>("button", { name: "previewZoomIn" });
+    const reset = screen.getByRole("button", { name: "previewResetZoom" });
+    const image = () => screen.getByRole<HTMLImageElement>("img");
+    const width = () => image().parentElement?.style.width;
+    expect(width()).toBe("100%");
+    fireEvent.click(zoomOut);
+    fireEvent.click(zoomOut);
+    expect(reset.textContent).toBe("80%");
+    fireEvent.click(screen.getByRole("button", { name: "previewNextPage" }));
+    expect(image().getAttribute("src")).toBe("/library/doc-1/preview/2");
+    expect(width()).toBe("80%");
+    fireEvent.click(screen.getByRole("button", { name: "previewPages" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "previewPages" }), { target: { value: "3" } });
+    expect(image().getAttribute("src")).toBe("/library/doc-1/preview/3");
+    expect(width()).toBe("80%");
+    for (let step = 0; step < 5; step++) fireEvent.click(zoomOut);
+    expect(zoomOut.disabled).toBe(true);
+    expect(width()).toBe("40%");
+    for (let step = 0; step < 12; step++) fireEvent.click(zoomIn);
+    expect(zoomIn.disabled).toBe(true);
+    expect(width()).toBe("150%");
+    fireEvent.click(reset);
+    expect(width()).toBe("100%");
+  });
+
+  it("keeps the last image proportions while the selected page loads", async () => {
+    getLibraryDocument.mockResolvedValue({ ...BASE, type: "pdf", pdfPageCount: 3 });
+    await renderPage("doc-1");
+    const image = () => screen.getByRole<HTMLImageElement>("img");
+    const frame = image().parentElement;
+    function setImageSize(width: number, height: number) {
+      Object.defineProperties(image(), {
+        naturalWidth: { value: width }, naturalHeight: { value: height },
+      });
+    }
+
+    setImageSize(800, 1200);
+    fireEvent.click(screen.getByRole("button", { name: "previewNextPage" }));
+    expect(image().getAttribute("src")).toBe("/library/doc-1/preview/2");
+    expect(image().parentElement).toBe(frame);
+    expect(frame?.style.aspectRatio).toBe("800 / 1200");
+    setImageSize(1200, 900);
+    fireEvent.load(image());
+    expect(frame?.style.aspectRatio).toBe("1200 / 900");
+    fireEvent.click(screen.getByRole("button", { name: "previewNextPage" }));
+    expect(frame?.style.aspectRatio).toBe("1200 / 900");
+  });
+
   it("shows a status if the selected image cannot load and continues to the next page", async () => {
     getLibraryDocument.mockResolvedValue({ ...BASE, type: "pdf", pdfPageCount: 2 });
     await renderPage("doc-1");
