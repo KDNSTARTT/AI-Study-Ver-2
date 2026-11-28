@@ -11,7 +11,9 @@ import type {
   LibraryDocumentCard,
   LibraryDocumentDetail,
   LibraryDocumentFilter,
+  LibraryDocumentPaging,
   LibraryDownloadResult,
+  LibrarySchool,
   Material,
   MaterialAnalysis,
   Profile,
@@ -19,7 +21,6 @@ import type {
   Quiz,
   QuizAttempt,
   ReviewSuggestion,
-  School,
   SessionKind,
   Subject,
   SrsRating,
@@ -253,8 +254,8 @@ export interface DataProvider {
    * wallet/report writes scope by user. `removed` rows never surface — every
    * library read filters status = 'published'.
    */
-  getLibraryCatalog(): Promise<{ schools: School[]; subjects: Subject[] }>;
-  getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]>;
+  getLibraryCatalog(): Promise<{ schools: LibrarySchool[]; subjects: Subject[] }>;
+  getLibraryDocuments(filter?: LibraryDocumentFilter, page?: LibraryDocumentPaging): Promise<LibraryDocumentCard[]>;
   /** Throws when the id does not exist or the document is not published. */
   getLibraryDocument(id: string): Promise<LibraryDocumentDetail>;
   /**

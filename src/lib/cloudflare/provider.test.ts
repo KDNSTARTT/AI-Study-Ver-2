@@ -2311,14 +2311,27 @@ describe("getLibraryCatalog", () => {
 
     const catalog = await asA.getLibraryCatalog();
     expect(catalog.schools.map((s) => s.id)).toEqual(["school-a", "school-b"]);
-    expect(catalog.schools[1]).toEqual({ id: "school-b", name: "Trường B", shortName: "TB" });
+    expect(catalog.schools[1]).toEqual({ id: "school-b", name: "Trường B", shortName: "TB", documentCount: 0 });
     expect(catalog.subjects.map((s) => s.id)).toEqual(["subject-a", "subject-b"]);
   });
 
   it("keeps a school without a short name optional", async () => {
     seedSchool("school-plain", "Trường không tên viết tắt");
     const catalog = await asA.getLibraryCatalog();
-    expect(catalog.schools[0]).toEqual({ id: "school-plain", name: "Trường không tên viết tắt" });
+    expect(catalog.schools[0]).toEqual({ id: "school-plain", name: "Trường không tên viết tắt", documentCount: 0 });
+  });
+
+  it("counts published documents from any owner and includes empty and removed-only schools", async () => {
+    seedSchool("school-a", "Trường A");
+    seedSchool("removed-only", "Trường B");
+    seedSchool("empty", "Trường C");
+    seedSubject("subject-a", "Giải tích");
+    seedLibraryDoc(USER_A, "one");
+    seedLibraryDoc(USER_B, "two");
+    seedLibraryDoc(USER_A, "removed", { status: "removed" });
+    seedLibraryDoc(USER_A, "removed-other-school", { schoolId: "removed-only", status: "removed" });
+    expect((await asA.getLibraryCatalog()).schools.map(({ id, documentCount }) => [id, documentCount]))
+      .toEqual([["school-a", 2], ["removed-only", 0], ["empty", 0]]);
   });
 });
 
@@ -2354,8 +2367,6 @@ describe("getLibraryDocuments", () => {
   });
 
   it("filters by school and subject", async () => {
-    // Distinct created_at values: the browse order is created_at desc and a
-    // tie has no defined order.
     seedLibraryDoc(USER_A, "lib-1", { schoolId: "school-b", subjectId: "subject-b", createdAt: "2026-10-21T00:00:00Z" });
     seedLibraryDoc(USER_A, "lib-2", { schoolId: "school-a", subjectId: "subject-b", createdAt: "2026-10-22T00:00:00Z" });
     seedLibraryDoc(USER_A, "lib-3", { schoolId: "school-a", subjectId: "subject-a", createdAt: "2026-10-23T00:00:00Z" });
@@ -2373,6 +2384,24 @@ describe("getLibraryDocuments", () => {
       "lib-2",
       "lib-1",
     ]);
+  });
+
+  it("continues a filtered page through timestamp ties while a newer document is published", async () => {
+    const filter = { schoolId: "school-a", subjectId: "subject-a" };
+    for (const id of ["a", "d", "b", "c", "e"]) seedLibraryDoc(USER_A, id, filter);
+    seedLibraryDoc(USER_B, "z-other-subject", { ...filter, subjectId: "subject-b" });
+    seedLibraryDoc(USER_B, "z-other-school", { ...filter, schoolId: "school-b" });
+    seedLibraryDoc(USER_B, "z-removed", { ...filter, status: "removed" });
+    const first = await asA.getLibraryDocuments(filter, { limit: 2 });
+    expect(first.map(({ id }) => id)).toEqual(["e", "d"]);
+    expect(first[1].createdAt).toBe("2026-10-20T00:00:00Z");
+    seedLibraryDoc(USER_B, "new", { ...filter, createdAt: "2026-10-21T00:00:00Z" });
+
+    const second = await asA.getLibraryDocuments(filter, { limit: 2, cursor: first[1] });
+    const third = await asA.getLibraryDocuments(filter, { limit: 2, cursor: second[1] });
+    expect(second.map(({ id }) => id)).toEqual(["c", "b"]);
+    expect(third.map(({ id }) => id)).toEqual(["a"]);
+    expect((await asA.getLibraryDocuments(filter, { limit: 2 })).map(({ id }) => id)).toEqual(["new", "e"]);
   });
 });
 

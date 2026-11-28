@@ -543,7 +543,8 @@ export function toLibraryDocumentCard(row: LibraryDocumentRow): LibraryDocumentC
     subjectId: row.subject_id,
     subjectName: row.subject_name,
     courseCode: row.course_code ?? undefined,
-    createdAt: iso(row.created_at),
+    // Pagination compares SQLite's stored timestamp text and ID verbatim.
+    createdAt: row.created_at,
   };
 }
 

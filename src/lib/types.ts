@@ -347,6 +347,10 @@ export interface School {
   shortName?: string;
 }
 
+export interface LibrarySchool extends School {
+  documentCount: number;
+}
+
 export interface Subject {
   id: string;
   name: string;
@@ -356,6 +360,13 @@ export interface Subject {
 export interface LibraryDocumentFilter {
   schoolId?: string;
   subjectId?: string;
+}
+
+export type LibraryDocumentCursor = Pick<LibraryDocumentCard, "createdAt" | "id">;
+
+export interface LibraryDocumentPaging {
+  limit: number;
+  cursor?: LibraryDocumentCursor;
 }
 
 /**
@@ -373,6 +384,7 @@ export interface LibraryDocumentCard {
   subjectId: string;
   subjectName: string;
   courseCode?: string;
+  /** Stored order key. Keep the original timestamp representation for pagination. */
   createdAt: string;
 }
 

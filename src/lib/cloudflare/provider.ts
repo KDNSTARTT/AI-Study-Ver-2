@@ -97,6 +97,7 @@ import type {
   LibraryDocumentCard,
   LibraryDocumentDetail,
   LibraryDocumentFilter,
+  LibraryDocumentPaging,
   LibraryDownloadResult,
   Material,
   MaterialAnalysis,
@@ -1880,13 +1881,22 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     async getLibraryCatalog() {
       await user();
       const [schoolRows, subjectRows] = await Promise.all([
-        all<SchoolRow>("select id, name, short_name from schools order by name", []),
+        all<SchoolRow & { document_count: number }>(
+          `select s.id, s.name, s.short_name, count(d.id) as document_count
+           from schools s
+           left join library_documents d on d.school_id = s.id and d.status = 'published'
+           group by s.id, s.name, s.short_name order by s.name`,
+          [],
+        ),
         all<SubjectRow>("select id, name from subjects order by name", []),
       ]);
-      return { schools: schoolRows.map(toSchool), subjects: subjectRows.map(toSubject) };
+      return {
+        schools: schoolRows.map((row) => ({ ...toSchool(row), documentCount: row.document_count })),
+        subjects: subjectRows.map(toSubject),
+      };
     },
 
-    async getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]> {
+    async getLibraryDocuments(filter?: LibraryDocumentFilter, page?: LibraryDocumentPaging): Promise<LibraryDocumentCard[]> {
       await user();
       const clauses = ["d.status = 'published'"];
       const params: unknown[] = [];
@@ -1898,6 +1908,11 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         clauses.push("d.subject_id = ?");
         params.push(filter.subjectId);
       }
+      if (page?.cursor) {
+        clauses.push("(d.created_at, d.id) < (?, ?)");
+        params.push(page.cursor.createdAt, page.cursor.id);
+      }
+      if (page) params.push(page.limit);
       const rows = await all<LibraryDocumentRow>(
         `select d.id, d.school_id, d.subject_id, d.course_code, d.title, d.type,
                 d.word_count, d.downloads_count, d.created_at,
@@ -1907,7 +1922,8 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
          join schools s on s.id = d.school_id
          join subjects sub on sub.id = d.subject_id
          where ${clauses.join(" and ")}
-         order by d.created_at desc`,
+         order by d.created_at desc, d.id desc
+         ${page ? "limit ?" : ""}`,
         params,
       );
       return rows.map(toLibraryDocumentCard);

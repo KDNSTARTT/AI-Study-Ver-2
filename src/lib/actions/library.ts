@@ -2,19 +2,15 @@
 
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { after } from "next/server";
 import { z } from "zod";
 
 import { chatJSON } from "@/lib/ai/chat";
 import { buildLibraryReviewMessages, prepareAnalysisInput } from "@/lib/ai/prompts";
 import { libraryReviewSchema } from "@/lib/ai/schemas";
 import { LIBRARY_MIN_WORDS, LIBRARY_PREVIEW_HTML_MAX } from "@/lib/constants";
-import { signalLibraryPreviewRun } from "@/lib/cloudflare/library-preview-scheduler";
 import { getDataProvider } from "@/lib/data-provider";
-import { MAX_MATERIAL_BYTES } from "@/lib/extract";
-import { convertUploadDocxToHtml, extractUploadText } from "@/lib/upload-parser";
+import { MAX_MATERIAL_BYTES, convertDocxToHtml, extractMaterialText } from "@/lib/extract";
 import { loadLibraryDocumentPage, type LibraryDocumentPage } from "@/lib/library-browse";
-import { LibraryDuplicateError } from "@/lib/library-wallet";
 import type { LibraryDocumentCursor, LibraryDownloadResult } from "@/lib/types";
 
 /** The action-level union: the provider's wallet outcomes plus the
@@ -143,22 +139,12 @@ export async function uploadLibraryDocumentAction(
 
   const type = extension as "pdf" | "docx" | "txt";
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const fileHash = createHash("sha256").update(bytes).digest("hex");
-  const provider = getDataProvider();
-  try {
-    // D1 resolves the session before looking up the hash.
-    if (await provider.findLibraryDocumentByHash(fileHash)) {
-      return { ok: false, error: "duplicate" };
-    }
-  } catch {
-    return { ok: false, error: "unknown" };
-  }
 
   // The one extraction: consumed by the word gate, the AI review and the
   // future full-text groundwork alike. A scanned-only PDF surfaces here.
-  let extraction: Awaited<ReturnType<typeof extractUploadText>>;
+  let extraction: Awaited<ReturnType<typeof extractMaterialText>>;
   try {
-    extraction = await extractUploadText(type, bytes);
+    extraction = await extractMaterialText(type, bytes);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("no extractable text")) {
@@ -175,15 +161,23 @@ export async function uploadLibraryDocumentAction(
   // every library doc stays previewable and every D1 row sane.
   let previewHtml: string | undefined;
   if (type === "docx") {
-    const html = await convertUploadDocxToHtml(bytes).catch(() => "");
-    if (html === null || html.length > LIBRARY_PREVIEW_HTML_MAX) {
-      return { ok: false, error: "htmlTooLarge" };
-    }
+    const html = await convertDocxToHtml(bytes).catch(() => "");
     if (!html) {
       console.error("[uploadLibraryDocumentAction] docx html conversion failed");
       return { ok: false, error: "parseFail" };
     }
+    if (html.length > LIBRARY_PREVIEW_HTML_MAX) {
+      return { ok: false, error: "htmlTooLarge" };
+    }
     previewHtml = html;
+  }
+
+  // Byte-hash duplicate gate: a re-upload of anyone's existing document.
+  const fileHash = createHash("sha256").update(bytes).digest("hex");
+  const provider = getDataProvider();
+  const duplicate = await provider.findLibraryDocumentByHash(fileHash).catch(() => null);
+  if (duplicate) {
+    return { ok: false, error: "duplicate" };
   }
 
   // Layer 2: the AI text-level quality review. A gateway failure fails soft
@@ -222,16 +216,9 @@ export async function uploadLibraryDocumentAction(
       wordCount: extraction.wordCount,
     });
     revalidatePath("/library");
-    // Phase 11 Task 2: the publication batch above also queued the preview
-    // job; signal the background renderer as soon as the response is sent.
-    // The periodic recovery run covers a missed signal.
-    if (type === "pdf" && process.env.NODE_ENV === "development") {
-      after(() => signalLibraryPreviewRun());
-    }
     return { ok: true, id: stored.id, xpAwarded: stored.xpAwarded, suggestedSubject: review.suggestedSubject };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (error instanceof LibraryDuplicateError) return { ok: false, error: "duplicate" };
     console.error(`[uploadLibraryDocumentAction] library write failed: ${message}`);
     return { ok: false, error: "unknown" };
   }

@@ -37,6 +37,7 @@ import type {
   LibraryDocumentCard,
   LibraryDocumentDetail,
   LibraryDocumentFilter,
+  LibraryDocumentPaging,
   LibraryDownloadResult,
   Material,
   MaterialAnalysis,
@@ -1882,16 +1883,31 @@ export const mockDataProvider: DataProvider = {
   // ---- shared library (phase 9c): same wallet rules as the D1 provider ----
 
   async getLibraryCatalog() {
-    return { schools: [...librarySchools], subjects: [...librarySubjects] };
+    const counts = new Map<string, number>();
+    for (const doc of libraryDocuments) {
+      counts.set(doc.schoolId, (counts.get(doc.schoolId) ?? 0) + 1);
+    }
+    return {
+      schools: librarySchools.map((school) => ({ ...school, documentCount: counts.get(school.id) ?? 0 })),
+      subjects: [...librarySubjects],
+    };
   },
 
-  async getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]> {
-    return libraryDocuments
+  async getLibraryDocuments(filter?: LibraryDocumentFilter, page?: LibraryDocumentPaging): Promise<LibraryDocumentCard[]> {
+    const cursor = page?.cursor;
+    const matches = libraryDocuments
       .filter(
         (doc) =>
           (!filter?.schoolId || doc.schoolId === filter.schoolId) &&
-          (!filter?.subjectId || doc.subjectId === filter.subjectId),
+          (!filter?.subjectId || doc.subjectId === filter.subjectId) &&
+          (!cursor || doc.createdAt < cursor.createdAt || (doc.createdAt === cursor.createdAt && doc.id < cursor.id)),
       )
+      .sort((a, b) => {
+        const [left, right] = a.createdAt === b.createdAt ? [a.id, b.id] : [a.createdAt, b.createdAt];
+        if (left === right) return 0;
+        return left > right ? -1 : 1;
+      });
+    return (page ? matches.slice(0, page.limit) : matches)
       .map((doc) => {
         // The browse card never carries the preview payloads.
         const card = { ...doc } as Partial<LibraryDocumentDetail>;
@@ -1899,8 +1915,7 @@ export const mockDataProvider: DataProvider = {
         delete card.previewHtml;
         delete card.previewUrl;
         return card as LibraryDocumentCard;
-      })
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      });
   },
 
   async getLibraryDocument(id: string): Promise<LibraryDocumentDetail> {
