@@ -730,6 +730,7 @@
     "accountStorageUsage": "{used} MB / {limit} MB",
     "accountStorageReconciling": "Checking storage usage",
     "accountGoogleHint": "This account signs in with Google, so it has no separate password yet. Use forgot password if you want to set one.",
+    "accountDownloads": "Remaining original downloads",
     "accountPasswordTitle": "Change password",
     "fieldCurrentPassword": "Current password",
     "changePasswordSubmit": "Change password",

@@ -13,6 +13,7 @@ import type {
   LibraryDocumentFilter,
   LibraryDocumentPaging,
   LibraryDownloadResult,
+  DownloadWalletInfo,
   LibrarySchool,
   Material,
   MaterialAnalysis,
@@ -278,6 +279,12 @@ export interface DataProvider {
    * throwing; only a missing/unpublished document throws.
    */
   downloadLibraryDocument(id: string): Promise<LibraryDownloadResult>;
+  /**
+   * The wallet snapshot Account displays: runs the same idempotent lazy grant
+   * pass as the download flow (repeated reads never duplicate grants), spends
+   * nothing, and returns the balance with its level-derived guidance.
+   */
+  getDownloadWallet(): Promise<DownloadWalletInfo>;
   /** Append-only report intake: one row per user per document; repeat reports are a no-op. */
   reportLibraryDocument(id: string): Promise<void>;
   /**

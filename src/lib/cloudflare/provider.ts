@@ -318,6 +318,7 @@ type ImplementedMethods = Pick<
   | "setTaskStatus"
   | "saveTask"
   | "deleteTask"
+  | "getDownloadWallet"
   | "getStudyPlan"
   | "setPlanEntryStatus"
   | "getStudyPlanTargets"
@@ -527,12 +528,13 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
   /**
    * The lazy grant pass (plan audit finding 3): walks pendingDownloadGrants
    * (level-up bundles for every level ≤ current, ascending, then this week's
-   * drip) and inserts each missing one insert-or-ignore while it fits the
-   * headroom. A grant whose amount exceeds the remaining headroom is SKIPPED,
-   * never truncated — its period key stays unclaimed, so the next access
-   * re-issues it in full once downloads free room; the `amount > 0` CHECK is
-   * therefore unviolable by construction and the balance never crosses the
-   * 200 hard cap.
+   * drip) and inserts each missing one insert-or-ignore. A grant is SKIPPED in
+   * full, never truncated — its period key stays unclaimed, so the next access
+   * re-issues it in full once downloads free room. The cap is re-checked
+   * INSIDE the write against the live balance: concurrent passes share the
+   * pre-read headroom, and the pass whose grant loses the UNIQUE race must
+   * not spend that stale headroom on the next grant (audit probe: from a
+   * balance of 170, two concurrent reads crossed the 200 cap with 30 + 8).
    */
   async function ensureDownloadGrants(userId: string, level: number, balanceBefore: number): Promise<void> {
     const pending = pendingDownloadGrants(level, localDayIso(startOfLocalWeek(now())));
@@ -548,10 +550,14 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       if (grant.amount > headroom) continue;
       const inserted = await one<{ id: string }>(
         `insert into download_grants (id, user_id, kind, period_key, amount, granted_at)
-         values (?, ?, ?, ?, ?, ?)
+         select ?, ?, ?, ?, ?, ?
+         where (${downloadBalanceSql}) + ? <= ${DOWNLOAD_CREDITS_CAP}
          on conflict (user_id, kind, period_key) do nothing
          returning id`,
-        [randomUUID(), userId, grant.kind, grant.periodKey, grant.amount, now().toISOString()],
+        [
+          randomUUID(), userId, grant.kind, grant.periodKey, grant.amount, now().toISOString(),
+          userId, userId, grant.amount,
+        ],
       );
       if (inserted) headroom -= grant.amount;
     }
@@ -2140,6 +2146,13 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         };
       }
       return { ok: true, url };
+    },
+
+    async getDownloadWallet(): Promise<DownloadWalletInfo> {
+      const { userId } = await user();
+      const balance = await downloadBalance(userId);
+      await ensureDownloadGrants(userId, levelFromXp((await xpTotals(userId)).total), balance);
+      return walletInfo(userId, await downloadBalance(userId));
     },
 
     async reportLibraryDocument(id: string): Promise<void> {

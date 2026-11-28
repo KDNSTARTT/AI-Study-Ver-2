@@ -730,6 +730,7 @@
     "accountStorageReconciling": "Đang kiểm tra dung lượng",
     "accountDisplayName": "Tên hiển thị",
     "accountGoogleHint": "Tài khoản này đăng nhập bằng Google nên chưa có mật khẩu riêng. Dùng tính năng quên mật khẩu nếu bạn muốn đặt mật khẩu cho tài khoản.",
+    "accountDownloads": "Lượt tải gốc còn lại",
     "accountPasswordTitle": "Đổi mật khẩu",
     "fieldCurrentPassword": "Mật khẩu hiện tại",
     "changePasswordSubmit": "Đổi mật khẩu",

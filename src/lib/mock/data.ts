@@ -2063,6 +2063,29 @@ export const mockDataProvider: DataProvider = {
     return { ok: true, url };
   },
 
+  async getDownloadWallet(): Promise<DownloadWalletInfo> {
+    const xp = derivedProfile().xp;
+    const level = levelFromXp(xp);
+    const weekStartIso = dayIsoOf(startOfLocalWeek(new Date()).toISOString());
+    // The same lazy pass as the download flow above: idempotent by period key,
+    // skipped in full when the headroom cannot hold the whole bundle.
+    let headroom = Math.max(0, DOWNLOAD_CREDITS_CAP - (libraryGrants.reduce((sum, g) => sum + g.amount, 0) - libraryDownloads.length));
+    for (const grant of pendingDownloadGrants(level, weekStartIso)) {
+      if (libraryGrants.some((g) => g.kind === grant.kind && g.periodKey === grant.periodKey)) continue;
+      if (grant.amount > headroom) continue;
+      libraryGrants.push({ kind: grant.kind, periodKey: grant.periodKey, amount: grant.amount });
+      headroom -= grant.amount;
+    }
+    return {
+      balance: libraryGrants.reduce((sum, g) => sum + g.amount, 0) - libraryDownloads.length,
+      level,
+      xp,
+      xpToNextLevel: level < 10 ? level * 500 - xp : 0,
+      nextLevelUpAmount: level < 10 ? levelUpBundleFor(level + 1) ?? 0 : 0,
+      weeklyAmount: weeklyDripFor(level),
+    };
+  },
+
   async reportLibraryDocument(id: string): Promise<void> {
     if (!libraryDocuments.some((d) => d.id === id)) {
       throw new Error(`Library document not found: ${id}`);

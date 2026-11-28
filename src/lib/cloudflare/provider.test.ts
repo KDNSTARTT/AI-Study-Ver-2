@@ -13,6 +13,7 @@ import {
   deriveAchievements,
   startOfLocalWeek,
 } from "../gamification";
+import { DOWNLOAD_CREDITS_CAP } from "../library-wallet";
 import type { DataProvider } from "../data-provider";
 import type { TutorConversationTurn } from "../types";
 import { D1Client } from "./d1-client";
@@ -3185,5 +3186,94 @@ describe("task deadlines on the dashboard", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("getDownloadWallet", () => {
+  // The ledger CHECK binds amount to the source: 25 quiz rows = 500 XP.
+  function seedXp(userId: string, total: number) {
+    for (let i = 0; i < total / 20; i += 1) {
+      seedLedger(userId, 20, `2026-10-01T00:00:${String(i).padStart(2, "0")}Z`);
+    }
+  }
+
+  it("starts a level 1 account at an explicit zero without granting", async () => {
+    const wallet = await asA.getDownloadWallet();
+    expect(wallet).toMatchObject({ balance: 0, level: 1, xp: 0, weeklyAmount: 0 });
+    expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_A)).toEqual({ n: 0 });
+    expect(db.prepare("select count(*) as n from library_downloads where user_id = ?").get(USER_A)).toEqual({ n: 0 });
+    expect(await asB.getDownloadWallet()).toMatchObject({ balance: 0, level: 1 });
+  });
+
+  it("issues owed grants once and repeats idempotently under concurrent visits", async () => {
+    seedXp(USER_A, 1000);
+    const [first, second] = await Promise.all([asA.getDownloadWallet(), asA.getDownloadWallet()]);
+    // level 3: level-up bundles 5 + 15 and this week's drip of 2
+    expect(first).toMatchObject({ balance: 22, level: 3 });
+    expect(second.balance).toBe(22);
+    expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_A)).toEqual({ n: 3 });
+  });
+
+  it("keeps two accounts' balances apart", async () => {
+    seedXp(USER_A, 500);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 6, level: 2 });
+    expect(await asB.getDownloadWallet()).toMatchObject({ balance: 0, level: 1 });
+    expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_B)).toEqual({ n: 0 });
+  });
+
+  it("subtracts a recorded download spend from the displayed balance", async () => {
+    seedXp(USER_A, 500);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 6 });
+    seedSchool("school-a", "Trường A");
+    seedSubject("subject-a", "Môn A");
+    const downloader = providerFor(USER_A, "Alice", {
+      createPresignedGetUrl: async () => "presigned-stub-url",
+    });
+    const doc = await downloader.createLibraryDocument({
+      schoolId: "school-a",
+      subjectId: "subject-a",
+      title: "Tài liệu A",
+      type: "txt",
+      fileBytes: new TextEncoder().encode("nội dung tài liệu"),
+      contentType: "text/plain",
+      fileHash: `hash-${Math.random()}`,
+      rawText: "nội dung tài liệu",
+      wordCount: 60,
+    });
+    const result = await downloader.downloadLibraryDocument(doc.id);
+    expect(result.ok).toBe(true);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 5, level: 2 });
+  });
+});
+
+describe("grant cap under concurrent wallet reads", () => {
+  // The ledger CHECK binds amount to the source: 25 quiz rows = 500 XP.
+  function seedXp(userId: string, total: number) {
+    for (let i = 0; i < total / 20; i += 1) {
+      seedLedger(userId, 20, `2026-10-01T00:00:${String(i).padStart(2, "0")}Z`);
+    }
+  }
+
+  it("keeps concurrent grant passes at or below the 200 cap near the limit", async () => {
+    seedXp(USER_A, 2000); // level 5: the level-5 bundle (30) and the weekly drip (8) stay pending
+    // The audit probe: legit claims 5 + 15 + 30 plus a synthetic 120 place the
+    // balance at 170, so both concurrent passes see headroom 30 — enough for
+    // either grant alone, not for the pair (30 + 8 crosses the cap).
+    for (const [key, amount] of [["2", 5], ["3", 15], ["4", 30], ["seed-near-cap", 120]] as const) {
+      db.prepare(
+        "insert into download_grants (id, user_id, kind, period_key, amount, granted_at) values (?, ?, ?, ?, ?, ?)",
+      ).run(`grant-${key}`, USER_A, "level_up", key, amount, "2026-10-01T00:00:00Z");
+    }
+    const balanceSql =
+      "select (select coalesce(sum(amount), 0) from download_grants where user_id = ?) - (select count(*) from library_downloads where user_id = ?) as balance";
+    expect(db.prepare(balanceSql).get(USER_A, USER_A)).toEqual({ balance: 170 });
+
+    const [a, b] = await Promise.all([asA.getDownloadWallet(), asA.getDownloadWallet()]);
+    expect(a.balance).toBeLessThanOrEqual(DOWNLOAD_CREDITS_CAP);
+    expect(b.balance).toBeLessThanOrEqual(DOWNLOAD_CREDITS_CAP);
+    // A later sequential read converges on the same balance instead of climbing.
+    const again = await asA.getDownloadWallet();
+    expect(again.balance).toBeLessThanOrEqual(DOWNLOAD_CREDITS_CAP);
+    expect(again.balance).toBe(a.balance);
   });
 });

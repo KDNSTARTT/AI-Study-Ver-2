@@ -468,6 +468,11 @@ const CASES: Case[] = [
     expect: (r) => expect(r).toBe(false),
   },
   { method: "deleteTask", act: (p) => p.deleteTask("b-task") },
+  {
+    method: "getDownloadWallet",
+    act: (p) => p.getDownloadWallet(),
+    expect: (r) => expect(r).toMatchObject({ balance: 0, level: 1 }),
+  },
   { method: "setPlanEntryStatus", act: (p) => p.setPlanEntryStatus("b-plan", "done") },
   {
     method: "saveStudyPlanEntry",
@@ -607,7 +612,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(71);
+    expect(coveredMethods).toHaveLength(72);
   });
 
   for (const entry of CASES) {
