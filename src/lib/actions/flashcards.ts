@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 
+import { flashcardSchema } from "@/lib/ai/schemas";
 import { getDataProvider } from "@/lib/data-provider";
 import type { SrsRating } from "@/lib/types";
 
@@ -22,9 +23,12 @@ type CardInput = { front: string; back: string; topic: string };
 
 function parseCard(data: CardInput) {
   if (typeof data?.front !== "string" || typeof data?.back !== "string" || typeof data?.topic !== "string") return null;
-  const front = data.front.trim();
-  const back = data.back.trim();
-  return front && back ? { front, back, topic: data.topic.trim() } : null;
+  const parsed = flashcardSchema.safeParse({
+    front: data.front.trim(),
+    back: data.back.trim(),
+    topic: data.topic.trim(),
+  });
+  return parsed.success ? parsed.data : null;
 }
 
 export async function createManualFlashcardAction(

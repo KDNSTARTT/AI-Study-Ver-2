@@ -432,7 +432,9 @@ export interface LibraryDocumentDetail extends LibraryDocumentCard {
  */
 export interface DownloadWalletInfo {
   balance: number;
+  /** Credit eligibility level, calculated from Library publication XP. */
   level: number;
+  /** XP from accepted Library publications. */
   xp: number;
   /** XP still needed for the next level-up bundle (0 when none remains) */
   xpToNextLevel: number;

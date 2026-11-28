@@ -36,6 +36,7 @@ import {
 } from "../gamification";
 import {
   DOWNLOAD_CREDITS_CAP,
+  LibraryDuplicateError,
   levelUpBundleFor,
   pendingDownloadGrants,
   weeklyDripFor,
@@ -563,9 +564,16 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     }
   }
 
+  async function downloadEligibleXp(userId: string): Promise<number> {
+    const row = await one<{ total: number }>(
+      "select coalesce(sum(amount), 0) as total from xp_ledger where user_id = ? and source = 'library_upload'",
+      [userId],
+    );
+    return row?.total ?? 0;
+  }
+
   /** The data-only wallet snapshot the rejection carries (i18n templates render it). */
-  async function walletInfo(userId: string, balance: number): Promise<DownloadWalletInfo> {
-    const total = (await xpTotals(userId)).total;
+  function walletInfo(total: number, balance: number): DownloadWalletInfo {
     const level = levelFromXp(total);
     return {
       balance,
@@ -2102,10 +2110,11 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       if (!doc) throw new Error(`Library document not found: ${id}`);
 
       const balance = await downloadBalance(userId);
-      await ensureDownloadGrants(userId, levelFromXp((await xpTotals(userId)).total), balance);
+      const eligibleXp = await downloadEligibleXp(userId);
+      await ensureDownloadGrants(userId, levelFromXp(eligibleXp), balance);
       const available = await downloadBalance(userId);
       if (available < 1) {
-        return { ok: false, reason: "insufficientCredits", wallet: await walletInfo(userId, available) };
+        return { ok: false, reason: "insufficientCredits", wallet: walletInfo(eligibleXp, available) };
       }
 
       // Signing is local. Keep the URL in memory until D1 commits the spend.
@@ -2142,7 +2151,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         return {
           ok: false,
           reason: "insufficientCredits",
-          wallet: await walletInfo(userId, await downloadBalance(userId)),
+          wallet: walletInfo(eligibleXp, await downloadBalance(userId)),
         };
       }
       return { ok: true, url };
@@ -2151,8 +2160,9 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     async getDownloadWallet(): Promise<DownloadWalletInfo> {
       const { userId } = await user();
       const balance = await downloadBalance(userId);
-      await ensureDownloadGrants(userId, levelFromXp((await xpTotals(userId)).total), balance);
-      return walletInfo(userId, await downloadBalance(userId));
+      const eligibleXp = await downloadEligibleXp(userId);
+      await ensureDownloadGrants(userId, levelFromXp(eligibleXp), balance);
+      return walletInfo(eligibleXp, await downloadBalance(userId));
     },
 
     async reportLibraryDocument(id: string): Promise<void> {
@@ -2213,6 +2223,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
            (id, user_id, school_id, subject_id, course_code, title, type, storage_path, file_hash, raw_text, preview_html, word_count, downloads_count, status, created_at)
          select document_id, user_id, ?, ?, ?, ?, ?, storage_path, ?, ?, ?, ?, 0, 'published', ?
          from library_original_uploads where document_id = ? and user_id = ? and state = 'stored'
+           and not exists (select 1 from library_documents where file_hash = ?)
          returning id`,
         params: [
           input.schoolId,
@@ -2227,6 +2238,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
           now().toISOString(),
           documentId,
           userId,
+          input.fileHash,
         ],
       };
       const statements = [publication];
@@ -2236,12 +2248,19 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
         params: [documentId, userId],
       });
       statements.push({
-        sql: "delete from library_original_uploads where document_id = ? and user_id = ? and state = 'stored'",
-        params: [documentId, userId],
+        sql: `delete from library_original_uploads
+              where document_id = ? and user_id = ? and state = 'stored'
+                and exists (select 1 from library_documents where id = ? and user_id = ?)`,
+        params: [documentId, userId, documentId, userId],
       });
       try {
         const [[published]] = await deps.client.batch(statements);
-        if (!published) throw new Error("Library publication expired");
+        if (!published) {
+          if (await one("select id from library_documents where file_hash = ? limit 1", [input.fileHash])) {
+            throw new LibraryDuplicateError();
+          }
+          throw new Error("Library publication expired");
+        }
       } catch (error) {
         // The batch may have committed before losing its response. Only a
         // still-unreferenced reservation can be fenced for deletion.

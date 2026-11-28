@@ -576,7 +576,7 @@
     "downloadFailed": "Không tải được tài liệu. Thử lại nhé.",
     "walletBalance": "Bạn còn {balance} credit tải xuống.",
     "walletNextWeekly": "Nhận thêm +{amount} credit vào tuần sau.",
-    "walletNextLevel": "Nhận thêm +{amount} credit khi lên cấp {level} (còn {xp} XP nữa).",
+    "walletNextLevel": "Kiếm thêm {xp} XP từ việc đăng tài liệu lên Thư viện để đạt cấp credit {level} và nhận {amount} credit.",
     "walletZeroTitle": "Bạn đã hết credit tải xuống",
     "report": "Báo cáo vi phạm",
     "reportDone": "Đã ghi nhận báo cáo. Cảm ơn bạn.",

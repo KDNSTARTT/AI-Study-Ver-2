@@ -576,7 +576,7 @@
     "downloadFailed": "Could not download the document. Please try again.",
     "walletBalance": "You have {balance} download credits left.",
     "walletNextWeekly": "Get +{amount} more credit next week.",
-    "walletNextLevel": "Get +{amount} credits at level {level} ({xp} XP to go).",
+    "walletNextLevel": "Earn {xp} more XP from publishing Library documents to reach credit level {level} and receive {amount} credits.",
     "walletZeroTitle": "You are out of download credits",
     "report": "Report",
     "reportDone": "Report received. Thank you.",

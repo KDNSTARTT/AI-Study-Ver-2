@@ -2367,11 +2367,9 @@ function seedGrant(userId: string, id: string, kind: string, periodKey: string, 
 }
 
 function seedLibraryXp(userId: string, amount: number) {
-  // The xp_ledger CHECKs bind amount to the source rule (quiz = 20), so the
-  // seed writes amount/20 valid rows instead of one arbitrary row.
-  const rows = Math.round(amount / 20);
+  const rows = amount / 10;
   const statement = db.prepare(
-    "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 20, 'quiz', ?, ?)",
+    "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 10, 'library_upload', ?, ?)",
   );
   for (let i = 0; i < rows; i += 1) {
     statement.run(`lib-xp-${userId}-${amount}-${i}`, userId, `lib-xp-${amount}-${i}`, LIBRARY_NOW.toISOString());
@@ -2588,6 +2586,18 @@ describe("getLibraryDocument", () => {
 });
 
 describe("downloadLibraryDocument (credits wallet)", () => {
+  it("ignores study XP for new credit grants and keeps existing credits spendable", async () => {
+    const provider = providerFor(USER_A, "Alice", { createPresignedGetUrl: async () => "https://r2.example/signed" });
+    for (let i = 0; i < 25; i += 1) {
+      seedLedger(USER_A, 20, new Date(Date.UTC(2026, 9, 1, 0, 0, i)).toISOString());
+    }
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 0, level: 1, xp: 0 });
+    expect(await provider.downloadLibraryDocument("lib-b")).toMatchObject({ ok: false, reason: "insufficientCredits" });
+    seedGrant(USER_A, "existing-credit", "level_up", "2", 1);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 1, level: 1, xp: 0 });
+    expect(await provider.downloadLibraryDocument("lib-b")).toMatchObject({ ok: true });
+    expect(grantRows(USER_A)).toEqual([{ kind: "level_up", period_key: "2", amount: 1 }]);
+  });
   const presignStub = vi.fn(async () => "https://r2.example/signed");
 
   beforeEach(() => {
@@ -2887,6 +2897,17 @@ describe("findLibraryDocumentByHash / createLibraryDocument (phase 9c upload)", 
       ...overrides,
     };
   }
+
+  it("publishes only one document for equivalent concurrent uploads", async () => {
+    const input = uploadInput();
+    const results = await Promise.allSettled([
+      asA.createLibraryDocument(input),
+      asB.createLibraryDocument(input),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(db.prepare("select count(*) as n from library_documents where file_hash = ?")
+      .get(input.fileHash)).toEqual({ n: 1 });
+  });
 
   it("stores the row, uploads under library/<id>.<type> and awards +10 XP", async () => {
     const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW });
@@ -3191,11 +3212,6 @@ describe("task deadlines on the dashboard", () => {
 
 describe("getDownloadWallet", () => {
   // The ledger CHECK binds amount to the source: 25 quiz rows = 500 XP.
-  function seedXp(userId: string, total: number) {
-    for (let i = 0; i < total / 20; i += 1) {
-      seedLedger(userId, 20, `2026-10-01T00:00:${String(i).padStart(2, "0")}Z`);
-    }
-  }
 
   it("starts a level 1 account at an explicit zero without granting", async () => {
     const wallet = await asA.getDownloadWallet();
@@ -3206,7 +3222,7 @@ describe("getDownloadWallet", () => {
   });
 
   it("issues owed grants once and repeats idempotently under concurrent visits", async () => {
-    seedXp(USER_A, 1000);
+    seedLibraryXp(USER_A, 1000);
     const [first, second] = await Promise.all([asA.getDownloadWallet(), asA.getDownloadWallet()]);
     // level 3: level-up bundles 5 + 15 and this week's drip of 2
     expect(first).toMatchObject({ balance: 22, level: 3 });
@@ -3215,14 +3231,14 @@ describe("getDownloadWallet", () => {
   });
 
   it("keeps two accounts' balances apart", async () => {
-    seedXp(USER_A, 500);
+    seedLibraryXp(USER_A, 500);
     expect(await asA.getDownloadWallet()).toMatchObject({ balance: 6, level: 2 });
     expect(await asB.getDownloadWallet()).toMatchObject({ balance: 0, level: 1 });
     expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_B)).toEqual({ n: 0 });
   });
 
   it("subtracts a recorded download spend from the displayed balance", async () => {
-    seedXp(USER_A, 500);
+    seedLibraryXp(USER_A, 500);
     expect(await asA.getDownloadWallet()).toMatchObject({ balance: 6 });
     seedSchool("school-a", "Trường A");
     seedSubject("subject-a", "Môn A");
@@ -3247,15 +3263,8 @@ describe("getDownloadWallet", () => {
 });
 
 describe("grant cap under concurrent wallet reads", () => {
-  // The ledger CHECK binds amount to the source: 25 quiz rows = 500 XP.
-  function seedXp(userId: string, total: number) {
-    for (let i = 0; i < total / 20; i += 1) {
-      seedLedger(userId, 20, `2026-10-01T00:00:${String(i).padStart(2, "0")}Z`);
-    }
-  }
-
   it("keeps concurrent grant passes at or below the 200 cap near the limit", async () => {
-    seedXp(USER_A, 2000); // level 5: the level-5 bundle (30) and the weekly drip (8) stay pending
+    seedLibraryXp(USER_A, 2000); // level 5: the level-5 bundle (30) and the weekly drip (8) stay pending
     // The audit probe: legit claims 5 + 15 + 30 plus a synthetic 120 place the
     // balance at 170, so both concurrent passes see headroom 30 — enough for
     // either grant alone, not for the pair (30 + 8 crosses the cap).

@@ -2024,7 +2024,7 @@ export const mockDataProvider: DataProvider = {
     const doc = libraryDocuments.find((d) => d.id === id);
     if (!doc) throw new Error(`Library document not found: ${id}`);
 
-    const xp = derivedProfile().xp;
+    const xp = xpLedger.reduce((total, row) => total + (row.source === "library_upload" ? row.amount : 0), 0);
     const level = levelFromXp(xp);
     const weekStartIso = dayIsoOf(startOfLocalWeek(new Date()).toISOString());
     const balanceBefore =
@@ -2064,7 +2064,7 @@ export const mockDataProvider: DataProvider = {
   },
 
   async getDownloadWallet(): Promise<DownloadWalletInfo> {
-    const xp = derivedProfile().xp;
+    const xp = xpLedger.reduce((total, row) => total + (row.source === "library_upload" ? row.amount : 0), 0);
     const level = levelFromXp(xp);
     const weekStartIso = dayIsoOf(startOfLocalWeek(new Date()).toISOString());
     // The same lazy pass as the download flow above: idempotent by period key,

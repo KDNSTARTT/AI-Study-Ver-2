@@ -11,7 +11,7 @@ import {
   MAX_MATERIAL_BYTES,
   MAX_PDF_PAGES,
   MAX_PARSE_MS,
-} from "./constants";
+} from "./constants.ts";
 
 export { MAX_MATERIAL_BYTES };
 

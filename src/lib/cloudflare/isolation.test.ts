@@ -533,12 +533,12 @@ const CASES: Case[] = [
     // byte-identical.
     method: "downloadLibraryDocument",
     act: async (p) => {
-      // Fund A to level 2 (the xp_ledger CHECK binds quiz rows to amount 20):
+      // Fund A to credit level 2 with verified publication XP:
       // the wallet grants lv2 5 + this week's 1, spends 1 on the download.
       const statement = db.prepare(
-        "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 20, 'quiz', ?, '2026-10-06T00:00:00Z')",
+        "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 10, 'library_upload', ?, '2026-10-06T00:00:00Z')",
       );
-      for (let i = 0; i < 25; i += 1) {
+      for (let i = 0; i < 50; i += 1) {
         statement.run(`a-xp-seed-${i}`, USER_A, `a-isolation-seed-${i}`);
       }
       return p.downloadLibraryDocument("b-doc");

@@ -11,8 +11,7 @@ export const MAX_MATERIAL_TEXT = 200_000;
  * so a large-but-valid file stores truncated instead of failing the insert. */
 export const MAX_EXTRACT_CHARS = 1_000_000;
 
-/** Parse-time budget for one PDF (audit F4): the request stops waiting after
- * this even though the in-process parse itself cannot be aborted. */
+/** Wall-clock budget for a supervised upload parser child. */
 export const MAX_PARSE_MS = 15_000;
 
 /** Page ceiling for one uploaded PDF (audit F4), checked before extraction. */

@@ -28,10 +28,9 @@ vi.mock("@/lib/data-provider", () => ({
   getDataProvider: () => ({ downloadLibraryDocument, getLibraryDocuments, reportLibraryDocument, findLibraryDocumentByHash, createLibraryDocument }),
 }));
 
-vi.mock("@/lib/extract", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  extractMaterialText,
-  convertDocxToHtml,
+vi.mock("@/lib/upload-parser", () => ({
+  extractUploadText: extractMaterialText,
+  convertUploadDocxToHtml: convertDocxToHtml,
 }));
 
 vi.mock("@/lib/ai/chat", async (importOriginal) => ({
@@ -358,3 +357,12 @@ describe("uploadLibraryDocumentAction — preview render signal", () => {
     expect(afterCallbacks).toHaveLength(0);
   });
 });
+  it("stops before extraction and review when the authorized lookup fails", async () => {
+    findLibraryDocumentByHash.mockRejectedValueOnce(new Error("Lookup failed"));
+    await expect(uploadLibraryDocumentAction(uploadForm())).resolves.toEqual({
+      ok: false,
+      error: "unknown",
+    });
+    expect(extractMaterialText).not.toHaveBeenCalled();
+    expect(chatJSON).not.toHaveBeenCalled();
+  });

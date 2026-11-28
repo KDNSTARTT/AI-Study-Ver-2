@@ -150,6 +150,11 @@ describe("appendQuizQuestionAction", () => {
 });
 
 describe("submitQuizAttemptAction", () => {
+  it("rejects an oversized submitted answer before recording an attempt", async () => {
+    expect(await submitQuizAttemptAction(QUIZ.id, 0, ["x".repeat(501)]))
+      .toEqual({ ok: false, error: "unknown" });
+    expect(insertQuizAttempt).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     getQuiz.mockResolvedValue(QUIZ);
