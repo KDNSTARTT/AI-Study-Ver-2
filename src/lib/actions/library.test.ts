@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   downloadLibraryDocumentAction,
@@ -38,6 +38,19 @@ vi.mock("@/lib/ai/chat", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   chatJSON,
 }));
+
+const { afterCallbacks, signalLibraryPreviewRun } = vi.hoisted(() => ({
+  afterCallbacks: [] as Array<() => void>,
+  signalLibraryPreviewRun: vi.fn(),
+}));
+
+vi.mock("next/server", () => ({
+  after: vi.fn((callback: () => void) => {
+    afterCallbacks.push(callback);
+  }),
+}));
+
+vi.mock("@/lib/cloudflare/library-preview-scheduler", () => ({ signalLibraryPreviewRun }));
 
 it("loads a bounded continuation with both filters and rejects invalid cursors", async () => {
   getLibraryDocuments.mockClear().mockResolvedValue([]);
@@ -299,5 +312,49 @@ describe("uploadLibraryDocumentAction — AI review layer", () => {
     expect(createLibraryDocument).toHaveBeenCalledWith(
       expect.objectContaining({ type: "pdf", contentType: "application/pdf" }),
     );
+  });
+});
+
+describe("uploadLibraryDocumentAction — preview render signal", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("NODE_ENV", "development");
+    afterCallbacks.length = 0;
+    extractMaterialText.mockResolvedValue(GOOD_EXTRACTION);
+    chatJSON.mockResolvedValue(ACCEPT_REVIEW);
+    createLibraryDocument.mockResolvedValue({ id: "doc-new", xpAwarded: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("signals the background renderer right after a PDF publication commits", async () => {
+    const result = await uploadLibraryDocumentAction(
+      uploadForm({ file: new File(["%PDF-1.4"], "tai-lieu.pdf", { type: "application/pdf" }) }),
+    );
+
+    expect(result).toMatchObject({ ok: true, id: "doc-new" });
+    expect(afterCallbacks).toHaveLength(1);
+    // The response returns first; the signal runs after() it.
+    afterCallbacks[0]();
+    expect(signalLibraryPreviewRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not signal for a text document", async () => {
+    await uploadLibraryDocumentAction(uploadForm());
+
+    expect(afterCallbacks).toHaveLength(0);
+    expect(signalLibraryPreviewRun).not.toHaveBeenCalled();
+  });
+
+  it("publishes a PDF without scheduling a local render in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const result = await uploadLibraryDocumentAction(
+      uploadForm({ file: new File(["%PDF-1.4"], "tai-lieu.pdf", { type: "application/pdf" }) }),
+    );
+
+    expect(result).toMatchObject({ ok: true, id: "doc-new" });
+    expect(afterCallbacks).toHaveLength(0);
   });
 });

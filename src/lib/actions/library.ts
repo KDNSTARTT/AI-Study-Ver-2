@@ -2,12 +2,14 @@
 
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 
 import { chatJSON } from "@/lib/ai/chat";
 import { buildLibraryReviewMessages, prepareAnalysisInput } from "@/lib/ai/prompts";
 import { libraryReviewSchema } from "@/lib/ai/schemas";
 import { LIBRARY_MIN_WORDS, LIBRARY_PREVIEW_HTML_MAX } from "@/lib/constants";
+import { signalLibraryPreviewRun } from "@/lib/cloudflare/library-preview-scheduler";
 import { getDataProvider } from "@/lib/data-provider";
 import { MAX_MATERIAL_BYTES, convertDocxToHtml, extractMaterialText } from "@/lib/extract";
 import { loadLibraryDocumentPage, type LibraryDocumentPage } from "@/lib/library-browse";
@@ -216,6 +218,12 @@ export async function uploadLibraryDocumentAction(
       wordCount: extraction.wordCount,
     });
     revalidatePath("/library");
+    // Phase 11 Task 2: the publication batch above also queued the preview
+    // job; signal the background renderer as soon as the response is sent.
+    // The periodic recovery run covers a missed signal.
+    if (type === "pdf" && process.env.NODE_ENV === "development") {
+      after(() => signalLibraryPreviewRun());
+    }
     return { ok: true, id: stored.id, xpAwarded: stored.xpAwarded, suggestedSubject: review.suggestedSubject };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
