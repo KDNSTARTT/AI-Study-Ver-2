@@ -29,6 +29,7 @@ import type {
   StudyPlanTarget,
   StudySession,
   Task,
+  TaskInput,
   TutorConversation,
   TutorConversationList,
   TutorConversationTurn,
@@ -198,7 +199,11 @@ export interface DataProvider {
   setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;
   getTasks(): Promise<Task[]>;
-  /** mock-phase mutation: flips a task status in memory (lost on server restart) */
+  /** Creates a task (no id) or edits one in place, keeping its id, status and created_at; false when the course or task is foreign. */
+  saveTask(input: TaskInput): Promise<boolean>;
+  /** Deletes one session-owned task; false for a foreign or missing id. */
+  deleteTask(taskId: string): Promise<boolean>;
+  /** Manual completion: flips a task's status (todo/in_progress/done) for the session user. */
   setTaskStatus(taskId: string, status: Task["status"]): Promise<void>;
   getStudyPlan(): Promise<StudyPlanEntry[]>;
   getStudyPlanTargets(): Promise<StudyPlanTarget[]>;

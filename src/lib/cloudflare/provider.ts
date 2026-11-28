@@ -116,6 +116,7 @@ import type {
   StudyPlanTarget,
   StudySession,
   Task,
+  TaskInput,
   TutorConversation,
   TutorConversationList,
   TutorConversationTurn,
@@ -315,6 +316,8 @@ type ImplementedMethods = Pick<
   | "awardXp"
   | "getTasks"
   | "setTaskStatus"
+  | "saveTask"
+  | "deleteTask"
   | "getStudyPlan"
   | "setPlanEntryStatus"
   | "getStudyPlanTargets"
@@ -1819,6 +1822,49 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       }
       await deps.client.query(update.sql, update.params);
       return false;
+    },
+
+    async saveTask(input: TaskInput): Promise<boolean> {
+      const { userId } = await user();
+      const id = input.id ?? randomUUID();
+      const columns = "id, user_id, course_id, title, deadline, priority, difficulty, estimated_minutes";
+      const candidate = `with input (${columns}) as (values (?, ?, ?, ?, ?, ?, ?, ?)),
+        valid as (
+          select i.* from input i
+          where i.course_id is null or exists (
+            select 1 from courses c where c.id = i.course_id and c.user_id = i.user_id
+          )
+        )`;
+      const params = [
+        id, userId, input.courseId ?? null, input.title, input.deadline,
+        input.priority, input.difficulty, input.estimatedMinutes,
+      ];
+      const [row] = input.id
+        ? await all<{ id: string }>(
+            `${candidate}
+             update tasks
+             set (course_id, title, deadline, priority, difficulty, estimated_minutes) =
+               (select course_id, title, deadline, priority, difficulty, estimated_minutes from valid)
+             where id = ? and user_id = ? and exists (select 1 from valid)
+             returning id`,
+            [...params, id, userId],
+          )
+        : await all<{ id: string }>(
+            `${candidate}
+             insert into tasks (${columns}, status, created_at)
+             select ${columns}, 'todo', ? from valid returning id`,
+            [...params, now().toISOString()],
+          );
+      return Boolean(row);
+    },
+
+    async deleteTask(taskId: string): Promise<boolean> {
+      const { userId } = await user();
+      const rows = await all<{ id: string }>(
+        "delete from tasks where id = ? and user_id = ? returning id",
+        [taskId, userId],
+      );
+      return rows.length > 0;
     },
 
     async setTaskStatus(taskId: string, status: Task["status"]): Promise<void> {

@@ -3080,3 +3080,110 @@ describe("findLibraryDocumentByHash / createLibraryDocument (phase 9c upload)", 
     expect(paths.every((p) => p.startsWith("library/"))).toBe(true);
   });
 });
+
+describe("task management", () => {
+  const minutes = { priority: 4, difficulty: 3, estimatedMinutes: 90 };
+
+  it("creates tasks with and without a course, defaulting to todo", async () => {
+    const course = await asA.createCourse({ name: "Calc 2", goal: "", color: "primary" });
+    expect(await asA.saveTask({ title: "Làm bài tập chuỗi số", deadline: "2026-12-10", ...minutes, courseId: course.id })).toBe(true);
+    expect(await asA.saveTask({ title: "Chuẩn bị thuyết trình", deadline: "2026-12-12", priority: 2, difficulty: 2, estimatedMinutes: 45 })).toBe(true);
+    const tasks = await asA.getTasks();
+    expect(tasks).toHaveLength(2);
+    expect(tasks.find((t) => t.title === "Làm bài tập chuỗi số")).toMatchObject({
+      courseId: course.id,
+      status: "todo",
+      deadline: "2026-12-10T00:00:00.000Z",
+      ...minutes,
+    });
+    expect(tasks.find((t) => t.title === "Chuẩn bị thuyết trình")?.courseId).toBeUndefined();
+    expect(await asB.getTasks()).toEqual([]);
+  });
+
+  it("rejects a foreign or missing course and inserts nothing", async () => {
+    const foreign = await asB.createCourse({ name: "B course", goal: "", color: "primary" });
+    expect(await asA.saveTask({ title: "Việc của A", deadline: "2026-12-10", ...minutes, courseId: foreign.id })).toBe(false);
+    expect(await asA.saveTask({ title: "Việc của A", deadline: "2026-12-10", ...minutes, courseId: "no-such-course" })).toBe(false);
+    expect(await asA.getTasks()).toEqual([]);
+  });
+
+  it("edits fields while keeping the id and current status", async () => {
+    expect(await asA.saveTask({ title: "Báo cáo", deadline: "2026-12-20", priority: 3, difficulty: 3, estimatedMinutes: 60 })).toBe(true);
+    const [created] = await asA.getTasks();
+    await asA.setTaskStatus(created.id, "in_progress");
+    const course = await asA.createCourse({ name: "DSA", goal: "", color: "primary" });
+    expect(await asA.saveTask({
+      id: created.id, title: "Báo cáo Dijkstra", deadline: "2026-12-05",
+      priority: 5, difficulty: 4, estimatedMinutes: 180, courseId: course.id,
+    })).toBe(true);
+    const [edited] = await asA.getTasks();
+    expect(edited).toMatchObject({
+      id: created.id,
+      status: "in_progress",
+      title: "Báo cáo Dijkstra",
+      deadline: "2026-12-05T00:00:00.000Z",
+      priority: 5,
+      difficulty: 4,
+      estimatedMinutes: 180,
+      courseId: course.id,
+    });
+  });
+
+  it("lets an edit clear the course", async () => {
+    const course = await asA.createCourse({ name: "Calc 2", goal: "", color: "primary" });
+    expect(await asA.saveTask({ title: "Việc có môn", deadline: "2026-12-10", ...minutes, courseId: course.id })).toBe(true);
+    const [created] = await asA.getTasks();
+    expect(await asA.saveTask({ id: created.id, title: "Việc không môn", deadline: "2026-12-11", priority: 1, difficulty: 1, estimatedMinutes: 15 })).toBe(true);
+    const [edited] = await asA.getTasks();
+    expect(edited.courseId).toBeUndefined();
+  });
+
+  it("rejects edits of foreign or missing tasks", async () => {
+    expect(await asB.saveTask({ title: "Việc của B", deadline: "2026-12-10", ...minutes })).toBe(true);
+    const [bTask] = await asB.getTasks();
+    expect(await asA.saveTask({ id: bTask.id, title: "Chiếm quyền", deadline: "2026-12-01", priority: 1, difficulty: 1, estimatedMinutes: 1 })).toBe(false);
+    expect(await asA.saveTask({ id: "missing-task", title: "Không tồn tại", deadline: "2026-12-01", priority: 1, difficulty: 1, estimatedMinutes: 1 })).toBe(false);
+    expect(await asB.getTasks()).toEqual([expect.objectContaining({ title: "Việc của B" })]);
+    expect(await asA.getTasks()).toEqual([]);
+  });
+
+  it("reorders by the edited deadline", async () => {
+    expect(await asA.saveTask({ title: "Muộn", deadline: "2026-12-20", ...minutes })).toBe(true);
+    expect(await asA.saveTask({ title: "Sớm", deadline: "2026-12-25", ...minutes })).toBe(true);
+    expect((await asA.getTasks()).map((t) => t.title)).toEqual(["Muộn", "Sớm"]);
+    const muon = (await asA.getTasks())[0];
+    expect(await asA.saveTask({ id: muon.id, title: "Muộn hơn nữa", deadline: "2026-12-30", ...minutes })).toBe(true);
+    expect((await asA.getTasks()).map((t) => t.title)).toEqual(["Sớm", "Muộn hơn nữa"]);
+  });
+
+  it("deletes only the session user's task", async () => {
+    expect(await asA.saveTask({ title: "Việc của A", deadline: "2026-12-10", ...minutes })).toBe(true);
+    expect(await asB.saveTask({ title: "Việc của B", deadline: "2026-12-11", ...minutes })).toBe(true);
+    const aTask = (await asA.getTasks())[0];
+    const bTask = (await asB.getTasks())[0];
+    expect(await asA.deleteTask(bTask.id)).toBe(false);
+    expect((await asB.getTasks())).toHaveLength(1);
+    expect(await asA.deleteTask(aTask.id)).toBe(true);
+    expect(await asA.getTasks()).toEqual([]);
+    expect(await asA.deleteTask(aTask.id)).toBe(false);
+  });
+});
+
+describe("task deadlines on the dashboard", () => {
+  const minutes = { priority: 4, difficulty: 3, estimatedMinutes: 90 };
+
+  it("shows today's Vietnam deadline and filters the overdue one", async () => {
+    vi.useFakeTimers();
+    try {
+      // 01:00 Vietnam on 2026-11-28 = 18:00Z on 2026-11-27: the audit probe.
+      vi.setSystemTime(new Date("2026-11-27T18:00:00.000Z"));
+      expect(await asA.saveTask({ title: "Hạn hôm nay", deadline: "2026-11-28", ...minutes })).toBe(true);
+      expect(await asA.saveTask({ title: "Đã trễ", deadline: "2026-11-27", ...minutes })).toBe(true);
+      const deadlines = (await asA.getDashboard()).deadlines.filter((item) => item.kind === "task");
+      expect(deadlines).toHaveLength(1);
+      expect(deadlines[0]).toMatchObject({ title: "Hạn hôm nay", daysLeft: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

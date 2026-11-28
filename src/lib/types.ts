@@ -166,6 +166,17 @@ export interface Task {
   status: TaskStatus;
 }
 
+/** Form payload for creating or editing a task; the id and status are never client-settable on edit. */
+export interface TaskInput {
+  id?: string;
+  courseId?: string;
+  title: string;
+  deadline: string;
+  priority: number;
+  difficulty: number;
+  estimatedMinutes: number;
+}
+
 export type PlanActivity = "lesson" | "flashcards" | "quiz" | "review";
 export type PlanEntryStatus = "planned" | "done" | "missed";
 

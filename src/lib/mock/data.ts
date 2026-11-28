@@ -23,6 +23,7 @@ import {
   pendingDownloadGrants,
   weeklyDripFor,
 } from "../library-wallet";
+import { daysUntil as daysLeft } from "../dates";
 import { docxExcerpt, textExcerpt } from "../library-excerpt";
 import { LESSON_READ_MIN_MS, minutesFromElapsed } from "../sessions";
 import { studyPlanDay } from "../study-plan";
@@ -57,6 +58,7 @@ import type {
   StudyPlanTarget,
   StudySession,
   Task,
+  TaskInput,
   TutorConversation,
   TutorConversationList,
   TutorConversationTurn,
@@ -1048,14 +1050,6 @@ function derivedProfile(): Profile {
 
 // ---------- Provider ----------
 
-function daysLeft(iso: string): number {
-  const due = new Date(iso);
-  const now = new Date();
-  due.setHours(0, 0, 0, 0);
-  now.setHours(0, 0, 0, 0);
-  return Math.round((due.getTime() - now.getTime()) / 86_400_000);
-}
-
 function courseName(courseId: string): string {
   return courses.find((c) => c.id === courseId)?.name ?? courseId;
 }
@@ -1797,6 +1791,33 @@ export const mockDataProvider: DataProvider = {
 
   async getTasks() {
     return tasks;
+  },
+
+  async saveTask(input: TaskInput) {
+    if (input.courseId && !courses.some((course) => course.id === input.courseId)) return false;
+    const fields = {
+      courseId: input.courseId || undefined,
+      title: input.title,
+      deadline: input.deadline,
+      priority: input.priority,
+      difficulty: input.difficulty,
+      estimatedMinutes: input.estimatedMinutes,
+    };
+    if (input.id) {
+      const task = tasks.find((t) => t.id === input.id);
+      if (!task) return false;
+      Object.assign(task, fields);
+      return true;
+    }
+    tasks.push({ ...fields, id: crypto.randomUUID(), status: "todo" });
+    return true;
+  },
+
+  async deleteTask(taskId: string) {
+    const index = tasks.findIndex((task) => task.id === taskId);
+    if (index === -1) return false;
+    tasks.splice(index, 1);
+    return true;
   },
 
   async setTaskStatus(taskId: string, status: Task["status"]) {

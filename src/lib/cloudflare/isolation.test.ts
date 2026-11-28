@@ -454,6 +454,20 @@ const CASES: Case[] = [
   { method: "recomputeGaps", act: (p) => p.recomputeGaps("b-course") },
   { method: "setGapStatus", act: (p) => p.setGapStatus("b-gap", "mastered") },
   { method: "setTaskStatus", act: (p) => p.setTaskStatus("b-task", "done") },
+  {
+    method: "saveTask",
+    act: (p) =>
+      p.saveTask({ title: "Foreign create", deadline: "2026-12-01", priority: 3, difficulty: 3, estimatedMinutes: 30 }),
+  },
+  {
+    method: "saveTask",
+    act: (p) =>
+      p.saveTask({
+        id: "b-task", title: "Chiếm quyền", deadline: "2026-12-01", priority: 3, difficulty: 3, estimatedMinutes: 30,
+      }),
+    expect: (r) => expect(r).toBe(false),
+  },
+  { method: "deleteTask", act: (p) => p.deleteTask("b-task") },
   { method: "setPlanEntryStatus", act: (p) => p.setPlanEntryStatus("b-plan", "done") },
   {
     method: "saveStudyPlanEntry",
@@ -593,7 +607,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(69);
+    expect(coveredMethods).toHaveLength(71);
   });
 
   for (const entry of CASES) {
