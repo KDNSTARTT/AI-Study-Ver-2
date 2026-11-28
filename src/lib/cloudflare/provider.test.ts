@@ -51,6 +51,13 @@ function providerFor(
     client: client(),
     resolveUser: async () => ({ userId, displayName }),
     uploadMaterialFile,
+    privateStorage: {
+      begin: async (_path, contentType) => contentType,
+      upload: (path, contentType, bytes) => uploadMaterialFile(path, bytes, contentType),
+      abort: async () => {},
+      delete: async () => {},
+      size: async () => null,
+    },
     now: options?.now,
     createPresignedGetUrl: options?.createPresignedGetUrl,
   });

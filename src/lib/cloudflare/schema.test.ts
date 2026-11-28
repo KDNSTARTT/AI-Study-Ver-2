@@ -166,6 +166,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
   ],
   xp_ledger: ["id", "user_id", "amount", "source", "description", "awarded_at"],
   material_cleanup: ["id", "user_id", "storage_path", "completed_at"],
+  private_file_allocations: ["id", "user_id", "course_id", "storage_path", "bytes", "state", "lease_until", "upload_id", "cleanup_attempts"],
   tutor_conversations: [
     "id",
     "user_id",
@@ -204,6 +205,9 @@ const TABLE_COLUMNS: Record<string, string[]> = {
 const EXPECTED_INDEXES: Record<string, { table: string; unique: boolean }> = {
   tutor_passages_material_idx: { table: "tutor_passages", unique: false },
   material_cleanup_pending_idx: { table: "material_cleanup", unique: false },
+  private_file_allocations_owner_state: { table: "private_file_allocations", unique: false },
+  private_file_allocations_unreconciled: { table: "private_file_allocations", unique: false },
+  private_file_allocations_cleanup: { table: "private_file_allocations", unique: false },
   course_milestones_owner_course_due: { table: "course_milestones", unique: false },
   users_email_uniq: { table: "users", unique: true },
   auth_sessions_token_hash_uniq: { table: "auth_sessions", unique: true },

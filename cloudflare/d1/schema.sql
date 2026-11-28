@@ -463,6 +463,25 @@ create table material_cleanup (
 );
 create index material_cleanup_pending_idx on material_cleanup (user_id, id) where completed_at is null;
 
+create table private_file_allocations (
+  id text primary key,
+  user_id text not null,
+  course_id text,
+  storage_path text not null check (storage_path <> '' and storage_path not like 'library/%'),
+  bytes integer check (bytes is null or (typeof(bytes) = 'integer' and bytes >= 0)),
+  state text not null check (state in ('reserved', 'active', 'cleanup')),
+  lease_until text,
+  upload_id text,
+  cleanup_attempts integer not null default 0 check (cleanup_attempts >= 0),
+  check ((state = 'reserved') = (lease_until is not null)),
+  check (state <> 'reserved' or (bytes > 0 and bytes is not null and course_id is not null)),
+  check (state <> 'active' or upload_id is null)
+);
+create index private_file_allocations_owner_state on private_file_allocations (user_id, state, lease_until);
+create index private_file_allocations_unreconciled on private_file_allocations (user_id, id) where bytes is null;
+create index private_file_allocations_cleanup on private_file_allocations (user_id, cleanup_attempts, id)
+  where state = 'cleanup' and bytes is not null;
+
 -- ============================================================ phase 9c library
 --
 -- Curated catalogs (schools / subjects) are seeded by hand-editable SQL

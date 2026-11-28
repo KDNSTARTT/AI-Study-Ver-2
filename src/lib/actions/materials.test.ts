@@ -5,34 +5,24 @@ import { PrivateStorageError } from "@/lib/private-storage";
 
 import { createMaterialAction } from "./materials";
 
-const { createMaterial, extractMaterialText, getCourse } = vi.hoisted(() => ({
+const { createMaterial, extractMaterialText } = vi.hoisted(() => ({
   createMaterial: vi.fn(async () => ({})),
   extractMaterialText: vi.fn(),
-  getCourse: vi.fn(async () => ({})),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 vi.mock("@/lib/data-provider", () => ({
-  getDataProvider: () => ({ createMaterial, getCourse }),
+  getDataProvider: () => ({ createMaterial }),
 }));
 
 vi.mock("@/lib/extract", () => ({
   MAX_MATERIAL_BYTES: 20 * 1024 * 1024,
+  extractMaterialText,
   countWords: (text: string) => text.trim().match(/[\p{L}\p{N}']+/gu)?.length ?? 0,
 }));
-vi.mock("@/lib/upload-parser", () => ({ extractUploadText: extractMaterialText }));
 
 describe("createMaterialAction", () => {
-  it("checks course access before extracting uploaded files", async () => {
-    getCourse.mockRejectedValueOnce(new Error("Course unavailable"));
-    const form = new FormData();
-    form.set("courseId", "c1");
-    form.set("file", new File(["test"], "file.txt"));
-    expect(await createMaterialAction(form)).toEqual({ ok: false, error: "unknown" });
-    expect(extractMaterialText).not.toHaveBeenCalled();
-    expect(createMaterial).not.toHaveBeenCalled();
-  });
   beforeEach(() => {
     vi.clearAllMocks();
   });

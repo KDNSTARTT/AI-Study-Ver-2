@@ -5,12 +5,15 @@ import { revalidatePath } from "next/cache";
 import { getDataProvider } from "@/lib/data-provider";
 import { MAX_EXTRACT_CHARS, MAX_MATERIAL_TEXT } from "@/lib/constants";
 import { MAX_MATERIAL_BYTES, countWords, extractMaterialText } from "@/lib/extract";
+import { PrivateStorageError } from "@/lib/private-storage";
 
 const SUPPORTED_TYPES = new Set(["pdf", "docx", "txt"]);
 
 export type MaterialActionError =
   | "unsupportedFile"
   | "fileTooLarge"
+  | "storageLimit"
+  | "storageReconciling"
   | "emptyText"
   | "parseFail"
   | "unknown";
@@ -81,12 +84,15 @@ export async function createMaterialAction(formData: FormData) {
       });
     }
   } catch (error) {
+    revalidatePath("/account");
+    if (error instanceof PrivateStorageError) return { ok: false as const, error: error.reason };
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[createMaterialAction] material write failed: ${message}`);
     return { ok: false as const, error: "unknown" as const };
   }
 
   revalidatePath("/materials");
+  revalidatePath("/account");
   revalidatePath(`/courses/${courseId}`);
   return { ok: true as const };
 }

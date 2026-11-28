@@ -24,7 +24,8 @@ import {
   weeklyDripFor,
 } from "../library-wallet";
 import { minutesFromElapsed } from "../sessions";
-import { LIBRARY_UPLOAD_DAILY_CAP, QUIZ_QUESTION_LIMIT, TUTOR_CONVERSATION_CAP } from "../constants";
+import { LIBRARY_UPLOAD_DAILY_CAP, MAX_MATERIAL_BYTES, MAX_PRIVATE_STORAGE_BYTES, QUIZ_QUESTION_LIMIT, TUTOR_CONVERSATION_CAP } from "../constants";
+import { PrivateStorageError } from "../private-storage";
 import type {
   Course,
   DashboardData,
@@ -1056,6 +1057,11 @@ function courseName(courseId: string): string {
 
 let userCourseCount = 0;
 let userMaterialCount = 0;
+const privateFileSizes = new Map<string, number>();
+
+function privateBytesUsed(): number {
+  return [...privateFileSizes.values()].reduce((total, bytes) => total + bytes, 0);
+}
 let userLessonCount = 0;
 let userCardCount = 0;
 let userQuizCount = 0;
@@ -1180,6 +1186,7 @@ function removeMockMaterial(id: string) {
   removeMatching(lessons, (row) => linked.has(row.id));
   removeMatching(materials, (row) => row.id === id);
   analyses.delete(id);
+  privateFileSizes.delete(id);
   return true;
 }
 
@@ -1238,6 +1245,11 @@ export const mockDataProvider: DataProvider = {
   async createMaterial(input) {
     // short fake processing delay so the pending state is visible
     await new Promise((resolve) => setTimeout(resolve, 900));
+    const bytes = input.type !== "paste" && !input.extractionError ? input.fileBytes?.byteLength : undefined;
+    if (bytes !== undefined) {
+      if (bytes === 0 || bytes > MAX_MATERIAL_BYTES) throw new PrivateStorageError("fileTooLarge");
+      if (privateBytesUsed() + bytes > MAX_PRIVATE_STORAGE_BYTES) throw new PrivateStorageError("storageLimit");
+    }
     const material: Material = {
       id: `mat-user-${++userMaterialCount}`,
       courseId: input.courseId,
@@ -1253,6 +1265,7 @@ export const mockDataProvider: DataProvider = {
           }),
       uploadedAt: new Date().toISOString(),
     };
+    if (bytes !== undefined) privateFileSizes.set(material.id, bytes);
     materials.unshift(material);
     return material;
   },
@@ -1400,6 +1413,7 @@ export const mockDataProvider: DataProvider = {
   },
 
   async hasPendingMaterialCleanup() { return false; },
+  async getPrivateStorageUsage() { return { bytes: privateBytesUsed(), pendingReconciliation: false }; },
   async retryMaterialCleanup() { return true; },
 
   async getLesson(id: string) {

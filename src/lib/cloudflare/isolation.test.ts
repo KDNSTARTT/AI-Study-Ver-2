@@ -31,6 +31,7 @@ function seedBWorld() {
   const exec = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
   exec("insert into profiles (id, display_name) values (?, 'Bob')", USER_B);
   exec("insert into material_cleanup (id, user_id, storage_path) values ('b-queued', ?, 'b/private')", USER_B);
+  exec("insert into private_file_allocations (id, user_id, storage_path, bytes, state) values ('b-queued', ?, 'b/private', 123, 'cleanup')", USER_B);
   exec(
     "insert into courses (id, user_id, name, exam_date, created_at) values ('b-course', ?, 'B course', '2026-12-01T00:00:00Z', '2026-10-01T00:00:00Z')",
     USER_B,
@@ -124,6 +125,7 @@ function worldB(): Record<string, unknown> {
     "course_milestones",
     "materials",
     "material_cleanup",
+    "private_file_allocations",
     "material_analyses",
     "lessons",
     "flashcards",
@@ -214,6 +216,11 @@ const CASES: Case[] = [
   { method: "getCourses", act: (p) => p.getCourses(), expect: (r) => expect(r).toEqual([]) },
   { method: "getCourse", act: (p) => p.getCourse("b-course"), rejects: /Course not found/ },
   { method: "getMaterials", act: (p) => p.getMaterials(), expect: (r) => expect(r).toEqual([]) },
+  {
+    method: "getPrivateStorageUsage",
+    act: (p) => p.getPrivateStorageUsage(),
+    expect: (r) => expect(r).toEqual({ bytes: 0, pendingReconciliation: false }),
+  },
   {
     method: "getMaterialAnalysisInput",
     act: (p) => p.getMaterialAnalysisInput("b-material"),
@@ -573,7 +580,7 @@ describe("cross-user isolation (D1 provider as the RLS replacement)", () => {
   it("enumerates every DataProvider method", () => {
     const _proof: NotCovered extends never ? true : never = true;
     expect(_proof).toBe(true);
-    expect(coveredMethods).toHaveLength(65);
+    expect(coveredMethods).toHaveLength(66);
   });
 
   for (const entry of CASES) {

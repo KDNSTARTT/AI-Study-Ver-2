@@ -35,6 +35,7 @@ import type {
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
 import type { Achievement } from "./gamification";
 import { mockDataProvider } from "./mock/data";
+import type { PrivateStorageUsage } from "./private-storage";
 import { d1Env, isD1EnvPresent } from "./cloudflare/config";
 import { D1Client } from "./cloudflare/d1-client";
 import { createD1DataProvider, type D1SessionUser } from "./cloudflare/provider";
@@ -112,6 +113,7 @@ export interface DataProvider {
   getCourse(id: string): Promise<CourseDetail>;
   /** omit courseId to get all materials (Materials screen) */
   getMaterials(courseId?: string): Promise<Material[]>;
+  getPrivateStorageUsage(): Promise<PrivateStorageUsage>;
   deleteMaterial(id: string): Promise<boolean>;
   deleteCourse(id: string): Promise<boolean>;
   hasPendingMaterialCleanup(): Promise<boolean>;

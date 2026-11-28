@@ -21,7 +21,14 @@ beforeEach(() => {
   db = createTestDb();
   const client = new D1Client({ accountId: "a", databaseId: "d", apiToken: "test" }, sqliteTransport(db));
   const session = (userId: string) => async () => ({ userId, displayName: userId });
-  provider = createD1DataProvider({ client, resolveUser: session("student"), uploadMaterialFile: async () => {} });
+  provider = createD1DataProvider({
+    client,
+    resolveUser: session("student"),
+    privateStorage: {
+      begin: async (key) => key, upload: async () => {}, abort: async () => {},
+      delete: async () => {}, size: async () => null,
+    },
+  });
   other = createD1DataProvider({ client, resolveUser: session("other") });
   db.exec(`insert into courses (id,user_id,name,exam_date,created_at) values
     ('course','student','ML','','2026-11-27'), ('another','student','Another','','2026-11-27'),

@@ -2,6 +2,7 @@
 
 /** Upload size cap — matches the server action check. Max file size: 20 MB */
 export const MAX_MATERIAL_BYTES = 20 * 1024 * 1024;
+export const MAX_PRIVATE_STORAGE_BYTES = 30 * 1024 * 1024;
 
 /** Paste/text input cap for one material (audit F3): roughly 50k words. */
 export const MAX_MATERIAL_TEXT = 200_000;

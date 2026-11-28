@@ -23,10 +23,9 @@ export default async function AccountPage() {
     throw error;
   }
 
-  const [profile, usage, wallet, t, format] = await Promise.all([
+  const [profile, usage, t, format] = await Promise.all([
     getSessionProfile(),
     getSessionProvider().getPrivateStorageUsage(),
-    getSessionProvider().getDownloadWallet(),
     getTranslations("auth"),
     getFormatter(),
   ]);
@@ -38,7 +37,6 @@ export default async function AccountPage() {
     [t("accountPrivateStorage"), usage.pendingReconciliation
       ? t("accountStorageReconciling")
       : t("accountStorageUsage", { used: mb(usage.bytes), limit: mb(MAX_PRIVATE_STORAGE_BYTES) })],
-    [t("accountDownloads"), format.number(wallet.balance)],
   ];
   return (
     <div className="pb-10">

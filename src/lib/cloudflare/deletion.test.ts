@@ -7,11 +7,18 @@ import { SCHEMA_PATH, createTestDb, sqliteTransport } from "./sqlite-testing";
 
 let db: ReturnType<typeof createTestDb>;
 const remove = vi.fn<(key: string) => Promise<void>>();
+const privateStorage = {
+  begin: async (key: string) => key,
+  upload: async () => {},
+  abort: async () => {},
+  delete: remove,
+  size: async () => 10,
+};
 function provider(userId = "a", transport: D1Transport = sqliteTransport(db)) {
   return createD1DataProvider({
     client: new D1Client({ accountId: "test", databaseId: "test", apiToken: "test" }, transport),
     resolveUser: async () => ({ userId, displayName: userId }),
-    deleteMaterialFile: remove,
+    privateStorage,
   });
 }
 beforeEach(() => {
@@ -117,8 +124,7 @@ it("queues a file whose upload finishes after its course was deleted", async () 
   const uploader = createD1DataProvider({
     client: new D1Client({ accountId: "test", databaseId: "test", apiToken: "test" }, sqliteTransport(db)),
     resolveUser: async () => ({ userId: "a", displayName: "a" }),
-    uploadMaterialFile: async () => { await asA.deleteCourse("c"); },
-    deleteMaterialFile: remove,
+    privateStorage: { ...privateStorage, upload: async () => { await asA.deleteCourse("c"); } },
   });
   await expect(uploader.createMaterial({ courseId: "c", name: "Upload", type: "pdf", fileBytes: new Uint8Array([1]) }))
     .rejects.toThrow("createMaterial failed");

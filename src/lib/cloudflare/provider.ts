@@ -80,7 +80,8 @@ import {
 import type { D1Client } from "./d1-client";
 import { r2Env } from "./config";
 import { R2Client } from "./r2-client";
-import { cleanMaterialFiles, deleteStudyContent, hasPendingMaterialFiles } from "./deletion";
+import { deleteStudyContent } from "./deletion";
+import { PrivateFiles, type PrivateFileStorage } from "./private-files";
 import { indexSavedTutorMaterial, searchTutorPassages } from "./tutor-passages";
 import type {
   Course,
@@ -185,10 +186,9 @@ export interface D1SessionUser {
 export interface D1DataProviderDeps {
   client: D1Client;
   resolveUser: () => Promise<D1SessionUser>;
-  deleteMaterialFile?: (path: string) => Promise<void>;
+  privateStorage?: PrivateFileStorage;
   /**
-   * Uploads the material file to the R2 bucket while its row lives in D1.
-   * Defaults to the real bucket; tests inject a stub.
+   * Uploads a shared-library file. Private uploads use the fenced multipart path.
    */
   uploadMaterialFile?: (
     storagePath: string,
@@ -210,11 +210,7 @@ export interface D1DataProviderDeps {
   now?: () => Date;
 }
 
-/** Real R2 upload for the default wiring (phase 8 Task 5): the material file
- * goes to the R2 bucket over the S3-compatible SigV4 API — the D1 row never
- * holds bytes and no Supabase client is involved anymore. The R2 env is only
- * read here (not at boot), so a deploy without the R2 vars keeps serving
- * reads and fails loudly at the upload instead. */
+/** Unmetered shared-library upload to its separate object key. */
 export async function defaultUploadMaterialFile(
   storagePath: string,
   fileBytes: Uint8Array,
@@ -264,6 +260,7 @@ type ImplementedMethods = Pick<
   | "getCourses"
   | "getCourse"
   | "getMaterials"
+  | "getPrivateStorageUsage"
   | "deleteMaterial"
   | "deleteCourse"
   | "hasPendingMaterialCleanup"
@@ -333,11 +330,18 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
   const createPresignedGetUrl =
     deps.createPresignedGetUrl ?? defaultPresignedGetUrl;
   const now = deps.now ?? (() => new Date());
-  const deleteMaterialFile = deps.deleteMaterialFile ?? (async (path: string) => {
+  function getR2() {
     const env = r2Env();
     if (!env) throw new Error("R2 storage is not configured");
-    await new R2Client(env).delete(path);
-  });
+    return new R2Client(env);
+  }
+  const privateFiles = new PrivateFiles(deps.client, deps.privateStorage ?? {
+    begin: (key, contentType) => getR2().beginUpload(key, contentType),
+    upload: (key, id, bytes) => getR2().completeUpload(key, id, bytes),
+    abort: (key, id) => getR2().abortUpload(key, id),
+    delete: (key) => getR2().delete(key),
+    size: (key) => getR2().objectSize(key),
+  }, now);
 
   // One resolution per provider instance (actions construct per request,
   // matching the supabase provider's per-call getUser); never caller input.
@@ -361,7 +365,7 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
     const deleted = await deleteStudyContent(deps.client, userId, target, id);
     if (deleted) {
       try {
-        await cleanMaterialFiles(deps.client, userId, deleteMaterialFile);
+        await privateFiles.recover(userId);
       } catch {
         // D1 has committed. The queue survives and can be retried.
         console.error("Could not process the private material cleanup queue");
@@ -704,11 +708,14 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
 
     deleteMaterial(id) { return deleteOwnedContent("materials", id); },
     deleteCourse(id) { return deleteOwnedContent("courses", id); },
+    async getPrivateStorageUsage() {
+      return privateFiles.usage((await user()).userId);
+    },
     async hasPendingMaterialCleanup() {
-      return hasPendingMaterialFiles(deps.client, (await user()).userId);
+      return privateFiles.hasCleanup((await user()).userId);
     },
     async retryMaterialCleanup() {
-      return cleanMaterialFiles(deps.client, (await user()).userId, deleteMaterialFile);
+      return privateFiles.recover((await user()).userId);
     },
 
     async getMaterialAnalysisInput(
@@ -1023,60 +1030,43 @@ export function createD1DataProvider(deps: D1DataProviderDeps): ImplementedMetho
       );
       if (!parent) throw new Error(`Parent course not found: ${input.courseId}`);
 
-      if (input.fileBytes && !hasExtractionError) {
-        // Insert first to get an id, then upload the file under it
-        // — a failed upload rolls the row back so no orphan rows.
-        const seed = await one<{ id: string }>(
-          `insert into materials (id, user_id, course_id, name, type, status, error_message, uploaded_at)
-           values (?, ?, ?, ?, ?, 'error', 'Upload failed', ?)
-           returning id`,
-          [
-            randomUUID(),
-            userId,
-            input.courseId,
-            input.name,
-            input.type,
-            new Date().toISOString(),
-          ],
-        );
-        if (!seed) throw new Error("createMaterial failed");
-        const storagePath = `${userId}/${seed.id}.${input.type}`;
+      if (input.fileBytes && input.type !== "paste" && !hasExtractionError) {
+        const id = randomUUID();
+        const storagePath = `${userId}/${id}.${input.type}`;
+        await privateFiles.reserve(userId, input.courseId, id, storagePath, input.fileBytes.byteLength);
+        let row: MaterialRow;
         try {
-          await uploadMaterialFile(
-            storagePath,
-            input.fileBytes,
-            input.contentType ?? "application/octet-stream",
+          const uploadId = await privateFiles.upload(
+            userId, id, storagePath, input.contentType || "application/octet-stream", input.fileBytes,
           );
+          const [materials] = await deps.client.batch([
+            {
+              sql: `insert into materials
+                      (id, user_id, course_id, name, type, storage_path, raw_text, pages, word_count, uploaded_at, tutor_pdf_page_starts)
+                    select a.id, a.user_id, a.course_id, ?, ?, a.storage_path, ?, ?, ?, ?, ?
+                    from private_file_allocations a join courses c on c.id = a.course_id and c.user_id = a.user_id
+                    where a.id = ? and a.user_id = ? and a.state = 'reserved' and a.upload_id = ?
+                    returning *`,
+              params: [
+                input.name, input.type, input.text ?? null, input.pages ?? null, input.wordCount ?? null,
+                now().toISOString(), pdfPageStarts, id, userId, uploadId,
+              ],
+            },
+            {
+              sql: `update private_file_allocations set state = 'active', lease_until = null, upload_id = null
+                    where user_id = ? and id = ? and state = 'reserved' and upload_id = ?
+                      and exists (select 1 from materials where user_id = ? and id = ?)`,
+              params: [userId, id, uploadId, userId, id],
+            },
+          ]);
+          if (!materials.length) throw new Error("createMaterial failed");
+          row = materials[0] as MaterialRow;
         } catch (cause) {
-          await deps.client.query(
-            "delete from materials where id = ? and user_id = ?",
-            [seed.id, userId],
-          );
+          await privateFiles.abandon(userId, id).catch(() => {
+            // A dead request or a D1 failure leaves the same durable lease for recovery.
+            console.error("Private upload remains queued for lease recovery");
+          });
           throw cause;
-        }
-        const row = await one<MaterialRow>(
-          `update materials
-           set status = 'pending', error_message = null, storage_path = ?, raw_text = ?, pages = ?, word_count = ?, tutor_pdf_page_starts = ?
-           where id = ? and user_id = ?
-           returning *`,
-          [
-            storagePath,
-            input.text ?? null,
-            input.pages ?? null,
-            input.wordCount ?? null,
-            pdfPageStarts,
-            seed.id,
-            userId,
-          ],
-        );
-        if (!row) {
-          // A concurrent delete removed the seed before the upload completed.
-          // Its batch could not see this key, so queue it after the PUT.
-          await deps.client.query(
-            "insert into material_cleanup (id, user_id, storage_path) values (?, ?, ?) on conflict(id) do nothing",
-            [seed.id, userId, storagePath],
-          );
-          throw new Error("createMaterial failed");
         }
         await indexSavedMaterial(row);
         return toMaterial(row);

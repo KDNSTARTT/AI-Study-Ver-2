@@ -6,8 +6,8 @@ import type { R2Env } from "./config";
 // AWS SigV4 via aws4fetch (the plan-audit P0-1 decision — the Cloudflare REST
 // API has no object-level permissions, so the D1 Bearer token cannot be
 // reused). Like D1Client, it takes an injectable transport and exposes typed
-// HTTP errors. The app uses multipart for private uploads, authenticated GETs
-// for preview storage, and short-lived presigned GETs for downloads.
+// HTTP errors. The app uses multipart for private files and hands short-lived
+// presigned GET URLs to the browser for shared-library previews and downloads.
 
 export type R2Transport = (request: Request) => Promise<Response>;
 
@@ -109,17 +109,6 @@ export class R2Client {
         status: response.status, body: await response.text(),
       });
     }
-  }
-
-  async get(key: string, signal = AbortSignal.timeout(30_000)): Promise<Response | null> {
-    const request = await this.signed("GET", key);
-    const response = await this.transport(new Request(request, { signal }));
-    if (response.status === 404) {
-      await response.body?.cancel();
-      return null;
-    }
-    await this.checked(response, "read");
-    return response;
   }
 
   async objectSize(key: string): Promise<number | null> {
