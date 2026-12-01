@@ -58,6 +58,8 @@ next-env.d.ts
 *.[mM][dD]
 *.[mM][dD][xX]
 *.[mM][aA][rR][kK][dD][oO][wW][nN]
+# ...except the public-facing README
+!/README.md
 /docs/
 /references/
 /deliverables/
