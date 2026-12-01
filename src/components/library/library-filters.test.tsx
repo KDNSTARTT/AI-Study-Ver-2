@@ -10,14 +10,17 @@ vi.mock("next-intl", () => ({
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push }),
-  useSearchParams: () => new URLSearchParams("school=school-bkhn&subject=subject-ctdl"),
+}));
+vi.mock("next/link", () => ({
+  default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
 }));
 
 import LibraryFilters from "./library-filters";
+import UniversityDirectory from "./university-directory";
 
 const SCHOOLS = [
-  { id: "school-bkhn", name: "Trường Đại học Bách khoa Hà Nội", shortName: "Bách khoa Hà Nội" },
-  { id: "school-neu", name: "Trường Đại học Kinh tế Quốc dân" },
+  { id: "school-bkhn", name: "Trường Đại học Bách khoa Hà Nội", shortName: "Bách khoa Hà Nội", documentCount: 18 },
+  { id: "school-neu", name: "Trường Đại học Kinh tế Quốc dân", documentCount: 0 },
 ];
 const SUBJECTS = [
   { id: "subject-ctdl", name: "Cấu trúc dữ liệu và giải thuật" },
@@ -30,35 +33,26 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("LibraryFilters", () => {
-  it("suggests the full school name, never the short name, with the current filter picked", () => {
-    render(<LibraryFilters schools={SCHOOLS} subjects={SUBJECTS} />);
+const schoolId = "school-bkhn";
+const subjectId = "subject-ctdl";
 
-    fireEvent.focus(screen.getByLabelText("searchSchool"));
-    const options = screen.getAllByRole("option", { hidden: true }).map((o) => o.textContent);
-    // The full name, never the short name: the user asked for it verbatim.
-    expect(options).toEqual(["filterAll", "Trường Đại học Bách khoa Hà Nội", "Trường Đại học Kinh tế Quốc dân"]);
-    const selected = screen.getAllByRole("option", { hidden: true }).find(
-      (o) => o.textContent === "Trường Đại học Bách khoa Hà Nội",
-    );
-    expect(selected?.getAttribute("aria-selected")).toBe("true");
+describe("LibraryFilters", () => {
+  it("shows full school names in the directory", () => {
+    render(<UniversityDirectory schools={SCHOOLS} />);
+    expect(screen.getByRole("heading", { name: SCHOOLS[0].name })).toBeDefined();
+    expect(screen.getByRole("heading", { name: SCHOOLS[1].name })).toBeDefined();
   });
 
-  it("narrows the school suggestions from the search box and pushes the params on pick", () => {
-    render(<LibraryFilters schools={SCHOOLS} subjects={SUBJECTS} />);
-
-    fireEvent.focus(screen.getByLabelText("searchSchool"));
+  it("narrows the directory and links to a school without carrying an old subject", () => {
+    render(<UniversityDirectory schools={SCHOOLS} />);
     fireEvent.change(screen.getByLabelText("searchSchool"), { target: { value: "quoc dan" } });
-    // The full name, plus the currently selected school which stays suggested.
-    const options = screen.getAllByRole("option", { hidden: true }).map((o) => o.textContent);
-    expect(options).toEqual(["filterAll", "Trường Đại học Kinh tế Quốc dân", "Trường Đại học Bách khoa Hà Nội"]);
-
-    fireEvent.click(screen.getByRole("option", { name: "Trường Đại học Kinh tế Quốc dân", hidden: true }));
-    expect(push).toHaveBeenCalledWith("/library?school=school-neu");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: /Trường Đại học Kinh tế Quốc dân/ }).getAttribute("href"))
+      .toBe("/library?school=school-neu");
   });
 
   it("narrows the subject suggestions from the search box", () => {
-    render(<LibraryFilters schools={SCHOOLS} subjects={SUBJECTS} />);
+    render(<LibraryFilters schoolId={schoolId} subjectId={subjectId} subjects={SUBJECTS} />);
 
     fireEvent.focus(screen.getByLabelText("searchSubject"));
     fireEvent.change(screen.getByLabelText("searchSubject"), { target: { value: "vi mo" } });
@@ -67,26 +61,25 @@ describe("LibraryFilters", () => {
     expect(options).toEqual(["filterAll", "Kinh tế vi mô", "Cấu trúc dữ liệu và giải thuật"]);
   });
 
-  it("pushes the school param and resets the subject when a school is picked", () => {
-    render(<LibraryFilters schools={SCHOOLS} subjects={SUBJECTS} />);
-
-    fireEvent.focus(screen.getByLabelText("searchSchool"));
-    fireEvent.click(screen.getByRole("option", { name: "Trường Đại học Kinh tế Quốc dân", hidden: true }));
-
-    expect(push).toHaveBeenCalledWith("/library?school=school-neu");
+  it("restores the selected subject from server props", () => {
+    const { rerender } = render(<LibraryFilters schoolId={schoolId} subjectId={subjectId} subjects={SUBJECTS} />);
+    const input = screen.getByRole<HTMLInputElement>("combobox");
+    expect(input.value).toBe(SUBJECTS[0].name);
+    rerender(<LibraryFilters schoolId={schoolId} subjectId={SUBJECTS[1].id} subjects={SUBJECTS} />);
+    expect(input.value).toBe(SUBJECTS[1].name);
+    fireEvent.focus(input);
+    expect(screen.getByRole("option", { name: SUBJECTS[1].name }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("pushes the plain path when the all-option is picked", () => {
-    render(<LibraryFilters schools={SCHOOLS} subjects={SUBJECTS} />);
-
-    fireEvent.focus(screen.getByLabelText("searchSchool"));
-    fireEvent.click(screen.getAllByRole("option", { hidden: true })[0]);
-
-    expect(push).toHaveBeenCalledWith("/library");
+  it("keeps the school when clearing the subject filter", () => {
+    render(<LibraryFilters schoolId={schoolId} subjectId={subjectId} subjects={SUBJECTS} />);
+    fireEvent.focus(screen.getByLabelText("searchSubject"));
+    fireEvent.click(screen.getByRole("option", { name: "filterAll" }));
+    expect(push).toHaveBeenCalledWith("/library?school=school-bkhn");
   });
 
   it("keeps the school and pushes the subject param on a subject pick", () => {
-    render(<LibraryFilters schools={SCHOOLS} subjects={SUBJECTS} />);
+    render(<LibraryFilters schoolId={schoolId} subjectId={subjectId} subjects={SUBJECTS} />);
 
     fireEvent.focus(screen.getByLabelText("searchSubject"));
     fireEvent.click(screen.getByRole("option", { name: "Kinh tế vi mô", hidden: true }));

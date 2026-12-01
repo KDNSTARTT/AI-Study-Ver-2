@@ -48,6 +48,14 @@ describe("isAnswerCorrect", () => {
     expect(isAnswerCorrect(fill, "2x^3")).toBe(false);
   });
 
+  it("scores equivalent Unicode forms while preserving Vietnamese diacritics", () => {
+    const nfc = "công bội";
+    const nfd = nfc.normalize("NFD");
+    expect(isAnswerCorrect({ ...fill, acceptedAnswers: [nfc] }, nfd)).toBe(true);
+    expect(isAnswerCorrect({ ...fill, acceptedAnswers: [nfd] }, nfc)).toBe(true);
+    expect(isAnswerCorrect({ ...fill, acceptedAnswers: [nfd] }, "cong boi")).toBe(false);
+  });
+
   it("scores null and empty answers as incorrect", () => {
     expect(isAnswerCorrect(mcq, null)).toBe(false);
     expect(isAnswerCorrect(fill, "   ")).toBe(false);

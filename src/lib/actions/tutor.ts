@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { chatText } from "@/lib/ai/chat";
 import { buildTutorMessages, type TutorContext } from "@/lib/ai/prompts";
+import { markTutorPassages, parseTutorReply } from "@/lib/ai/tutor-grounding";
 import {
   TUTOR_CONVERSATION_RENAME_MAX,
   TUTOR_CONVERSATION_TITLE_MAX,
@@ -18,17 +19,20 @@ import { createRateLimiter } from "@/lib/rate-limit";
 import { mockCannedTutorReply } from "@/lib/mock/data";
 import { d1Env, isD1EnvPresent } from "@/lib/cloudflare/config";
 import { D1Client } from "@/lib/cloudflare/d1-client";
-import type { TutorConversationTurn } from "@/lib/types";
+import type { TutorConversationTurn, TutorSource } from "@/lib/types";
+import { isTutorOverview, tutorSearchQuery } from "@/lib/tutor-retrieval";
 
-export type TutorActionError = "invalid" | "rateLimited" | "aiFailed" | "unknown";
+export type TutorActionError = "invalid" | "rateLimited" | "aiFailed" | "unknown" | "readOnly";
 
 export type TutorActionResult =
-  | { ok: true; reply: string; conversationId: string | null }
+  | { ok: true; reply: string; conversationId: string | null; sources?: TutorSource[]; noEvidence?: boolean }
   | { ok: false; error: TutorActionError };
 
 export interface TutorTurn {
   role: "user" | "assistant";
   content: string;
+  sources?: TutorSource[];
+  noEvidence?: boolean;
 }
 
 // Single process, single map (audit F5): a per-user 20-turns-per-hour window
@@ -41,15 +45,6 @@ const tutorInputSchema = z.object({
   message: z.string().trim().min(1).max(2_000),
   // the conversation to append to; omitted = start a new one
   conversationId: z.string().trim().min(1).max(100).optional(),
-  history: z
-    .array(
-      z.object({
-        role: z.enum(["user", "assistant"]),
-        content: z.string().min(1).max(4_000),
-      }),
-    )
-    .max(20)
-    .default([]),
 });
 
 /** Auto-title: the first user message, cut to the product cap. */
@@ -66,13 +61,19 @@ async function persistTurn(input: {
   courseId: string;
   message: string;
   reply: string;
+  sources?: TutorSource[];
+  noEvidence?: boolean;
   conversationId: string | undefined;
 }): Promise<string | null> {
   const provider = getDataProvider();
   const at = new Date().toISOString();
   const turns: TutorConversationTurn[] = [
     { role: "user", content: input.message, at },
-    { role: "assistant", content: input.reply.slice(0, TUTOR_TURN_CONTENT_MAX), at },
+    {
+      role: "assistant", content: input.reply.slice(0, TUTOR_TURN_CONTENT_MAX), at,
+      ...(input.sources?.length ? { sources: input.sources } : {}),
+      ...(input.noEvidence ? { noEvidence: true } : {}),
+    },
   ];
   try {
     if (input.conversationId) {
@@ -92,9 +93,14 @@ async function persistTurn(input: {
   }
 }
 
+async function continuingConversation(conversationId: string, courseId: string) {
+  const conversation = await getDataProvider().getTutorConversation(conversationId);
+  return conversation && !conversation.readOnly && conversation.courseId === courseId ? conversation : null;
+}
+
 /**
- * One tutor turn: builds the bounded course context (analyses + lesson
- * outlines of the chosen course), sends the client-carried conversation
+ * One tutor turn retrieves owned course passages and bounded overview context,
+ * then sends the selected conversation's own stored history
  * through the gateway in text mode, and returns the reply. On success the
  * turn is persisted to the conversation history (Phase 7): a new conversation
  * when no conversationId is given, otherwise an append — best-effort, so a
@@ -105,13 +111,16 @@ export async function sendTutorMessageAction(input: {
   message: string;
   /** conversation to append to; omitted = start a new one (Phase 7 history) */
   conversationId?: string;
+  /** Older callers may still send history. Only stored history is used. */
   history?: TutorTurn[];
 }): Promise<TutorActionResult> {
   const parsed = tutorInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "invalid" };
-  const { courseId, message, history } = parsed.data;
+  const { courseId, message } = parsed.data;
+  const existingId = parsed.data.conversationId;
 
   if (!isD1EnvPresent()) {
+    if (existingId && !await continuingConversation(existingId, courseId)) return { ok: false, error: "readOnly" };
     // Mock mode: canned reply after a short delay so the chat stays walkable,
     // persisted to the in-memory history so the demo exercises the same flow.
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -146,14 +155,21 @@ export async function sendTutorMessageAction(input: {
   }
 
   const provider = getDataProvider();
+  const overview = isTutorOverview(message);
+  let history: TutorTurn[];
   let context: TutorContext;
+  let passages: ReturnType<typeof markTutorPassages>;
   try {
-    const [course, analyses, materials] = await Promise.all([
+    const conversation = existingId ? await continuingConversation(existingId, courseId) : null;
+    if (existingId && !conversation) return { ok: false, error: "readOnly" };
+    history = conversation?.messages ?? [];
+    const [course, analyses, hits] = await Promise.all([
       provider.getCourse(courseId),
       provider.getMaterialAnalyses(courseId),
-      provider.getMaterials(courseId),
+      provider.searchTutorPassages(courseId, tutorSearchQuery(message, history)),
     ]);
-    const materialNames = new Map(materials.map((material) => [material.id, material.name]));
+    passages = markTutorPassages(hits);
+    const materialNames = new Map(course.materials.map((material) => [material.id, material.name]));
     context = {
       courseName: course.course.name,
       analyses: analyses.map((analysis) => ({
@@ -176,15 +192,22 @@ export async function sendTutorMessageAction(input: {
   }
 
   try {
-    const { system, messages } = buildTutorMessages({ context, history, message });
-    const reply = await chatText({ system, messages });
+    const { system, messages } = buildTutorMessages({ context, history, message, grounding: { overview, passages } });
+    const answer = parseTutorReply(
+      await chatText({ system, messages }),
+      passages,
+      overview && (context.analyses.length > 0 || context.lessons.length > 0),
+    );
     const conversationId = await persistTurn({
       courseId,
       message,
-      reply,
+      ...answer,
       conversationId: parsed.data.conversationId,
     });
-    return { ok: true, reply, conversationId };
+    if (existingId && !conversationId && !await continuingConversation(existingId, courseId)) {
+      return { ok: false, error: "readOnly" };
+    }
+    return { ok: true, ...answer, conversationId };
   } catch (error) {
     // Gateway failures (request/timeout) never block the UI silently: the
     // error is logged server-side and surfaced as aiFailed in the chat.

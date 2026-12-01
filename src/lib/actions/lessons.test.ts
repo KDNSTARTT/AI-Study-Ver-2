@@ -69,6 +69,12 @@ describe("updateLessonSectionsAction", () => {
     expect(updateLesson).not.toHaveBeenCalled();
   });
 
+  it("applies the lesson section count limit to manual edits", async () => {
+    expect(await updateLessonSectionsAction("lesson-1", Array(13).fill(EDITED_SECTIONS[0])))
+      .toEqual({ ok: false, error: "invalidSections" });
+    expect(updateLesson).not.toHaveBeenCalled();
+  });
+
   it("returns unknown when the lesson does not exist", async () => {
     getLesson.mockRejectedValue(new Error("Lesson not found: nope"));
 

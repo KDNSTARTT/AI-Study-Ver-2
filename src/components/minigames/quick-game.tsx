@@ -14,7 +14,13 @@ import type { QuizQuestion } from "@/lib/types";
  * whether it was right, move on. Grading reuses the quiz grader, so mcq and
  * true_false behave exactly as they do in a real quiz.
  */
-export default function QuickGame({ questions }: { questions: QuizQuestion[] }) {
+export default function QuickGame({
+  questions,
+  backHref,
+}: {
+  questions: QuizQuestion[];
+  backHref?: string;
+}) {
   const t = useTranslations("minigames");
   const tQuiz = useTranslations("quiz");
   const [seed, setSeed] = useState(0);
@@ -83,7 +89,12 @@ export default function QuickGame({ questions }: { questions: QuizQuestion[] }) 
         </span>
       </div>
       {finished ? (
-        <GameResult correct={correctCount} total={round.length} onPlayAgain={rebuild} />
+        <GameResult
+          correct={correctCount}
+          total={round.length}
+          onPlayAgain={rebuild}
+          backHref={backHref}
+        />
       ) : (
         <>
           <p className="font-display text-ink text-[17px] leading-snug font-bold">

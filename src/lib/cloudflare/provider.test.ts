@@ -13,6 +13,7 @@ import {
   deriveAchievements,
   startOfLocalWeek,
 } from "../gamification";
+import { DOWNLOAD_CREDITS_CAP } from "../library-wallet";
 import type { DataProvider } from "../data-provider";
 import type { TutorConversationTurn } from "../types";
 import { D1Client } from "./d1-client";
@@ -38,7 +39,11 @@ function providerFor(
   userId: string,
   displayName: string,
   options?: {
+    client?: D1Client;
     now?: () => Date;
+    deleteLibraryOriginal?: (key: string) => Promise<void>;
+    resolveUser?: () => Promise<{ userId: string; displayName: string }>;
+    readLibraryPreview?: (key: string) => Promise<ReadableStream<Uint8Array> | null>;
     createPresignedGetUrl?: (request: {
       storagePath: string;
       mode: "inline" | "attachment";
@@ -48,9 +53,18 @@ function providerFor(
   },
 ) {
   return createD1DataProvider({
-    client: client(),
-    resolveUser: async () => ({ userId, displayName }),
+    client: options?.client ?? client(),
+    resolveUser: options?.resolveUser ?? (async () => ({ userId, displayName })),
+    readLibraryPreview: options?.readLibraryPreview,
+    deleteLibraryOriginal: options?.deleteLibraryOriginal,
     uploadMaterialFile,
+    privateStorage: {
+      begin: async (_path, contentType) => contentType,
+      upload: (path, contentType, bytes) => uploadMaterialFile(path, bytes, contentType),
+      abort: async () => {},
+      delete: async () => {},
+      size: async () => null,
+    },
     now: options?.now,
     createPresignedGetUrl: options?.createPresignedGetUrl,
   });
@@ -560,9 +574,50 @@ describe("getAchievements", () => {
 // ---------- getDashboard ----------
 
 describe("getDashboard", () => {
+  it("caps deadlines at seven calendar days without limiting Today's Focus", async () => {
+    const viewer = providerFor(USER_A, "Alice", { now: () => new Date("2026-12-01T03:00:00Z") });
+    seedCourse(USER_A, "boundary");
+    seedCourse(USER_A, "far");
+    await viewer.createCourseMilestone("boundary", { name: "Day seven", dueAt: "2026-12-08T16:59:59.000Z" });
+    await viewer.createCourseMilestone("far", { name: "Day twenty", dueAt: "2026-12-21T03:00:00.000Z" });
+    const futureTask = new Date();
+    futureTask.setDate(futureTask.getDate() + 20);
+    seedTask(USER_A, "far-task", futureTask.toISOString());
+
+    const withinWindow = await viewer.getDashboard("Asia/Ho_Chi_Minh");
+    expect(withinWindow.deadlines.map(({ title }) => title)).toEqual(["Day seven"]);
+    const boundary = (await viewer.getCourse("boundary")).course.milestones[0];
+    await viewer.deleteCourseMilestone("boundary", boundary.id);
+
+    const outsideWindow = await viewer.getDashboard("Asia/Ho_Chi_Minh");
+    expect(outsideWindow.deadlines).toEqual([]);
+    expect(outsideWindow.todayFocus.primary?.values.target).toBe("Day twenty");
+    expect(outsideWindow.nextMilestoneAt).toBe("2026-12-21T03:00:00.000Z");
+  });
+
+  it("uses the nearest upcoming named milestone across edits and deletions", async () => {
+    const viewer = providerFor(USER_A, "Alice", { now: () => new Date("2026-12-01T01:00:00Z") });
+    seedCourse(USER_A, "c1");
+    const add = (name: string, dueAt: string) => viewer.createCourseMilestone("c1", { name, dueAt });
+    const early = await add("Early", "2026-12-01T02:00:00.000Z");
+    const late = await add("Late", "2026-12-01T03:00:00.000Z");
+    await add("Passed", "2026-12-01T01:00:00.000Z");
+
+    expect((await viewer.getDashboard("Asia/Ho_Chi_Minh")).deadlines[0]).toMatchObject({ title: "Early", daysLeft: 0 });
+    await viewer.updateCourseMilestone("c1", early!.id, { name: "Later", dueAt: "2026-12-01T04:00:00.000Z" });
+    expect((await viewer.getDashboard()).deadlines[0].title).toBe("Late");
+    await viewer.deleteCourseMilestone("c1", late!.id);
+    expect((await viewer.getDashboard()).deadlines[0].title).toBe("Later");
+    await viewer.deleteCourseMilestone("c1", early!.id);
+    expect((await viewer.getDashboard()).deadlines).toEqual([]);
+    expect((await viewer.getCourse("c1")).course.milestones.map((item) => item.name)).toEqual(["Passed"]);
+    expect(await asB.getCourses()).toEqual([]);
+  });
+
   it("returns the scoped dashboard with derived numbers", async () => {
     seedCourse(USER_A, "c1", { code: "MA01", createdAt: "2026-09-01T00:00:00Z" });
     seedCourse(USER_A, "c2", { createdAt: "2026-09-02T00:00:00Z" });
+    await asA.createCourseMilestone("c1", { name: "Exam", dueAt: new Date(Date.now() + 86_400_000).toISOString() });
     seedTask(USER_A, "t1", new Date(Date.now() + 5 * 86_400_000).toISOString());
     seedPlanEntry(USER_A, "p1", "c1", todayKey(), "done", 30);
     seedPlanEntry(USER_A, "p2", "c1", todayKey(), "planned", 30);
@@ -588,6 +643,7 @@ describe("getDashboard", () => {
 
   it("shows nothing of another user's data", async () => {
     seedCourse(USER_B, "b-course", { code: "BH01" });
+    await asB.createCourseMilestone("b-course", { name: "Private", dueAt: new Date(Date.now() + 86_400_000).toISOString() });
     seedTask(USER_B, "bt1", new Date(Date.now() + 86_400_000).toISOString());
     seedLedger(USER_B, 20, new Date().toISOString());
     seedSession(USER_B, new Date().toISOString(), 60);
@@ -603,6 +659,17 @@ describe("getDashboard", () => {
 // ---------- createCourse ----------
 
 describe("createCourse", () => {
+  it("reloads a course without a schedule for its owner and skips it in deadlines", async () => {
+    const course = await asA.createCourse({ name: "Unscheduled", goal: "", color: "primary" });
+    db.prepare("update courses set code = ? where id = ?").run("NO-DATE", course.id);
+
+    expect(course.milestones).toEqual([]);
+    expect(await asA.getCourses()).toEqual([{ ...course, code: "NO-DATE" }]);
+    expect((await asA.getCourse(course.id)).course.milestones).toEqual([]);
+    expect((await asA.getDashboard()).deadlines).toEqual([]);
+    expect(await asB.getCourses()).toEqual([]);
+  });
+
   it("inserts a scoped course and returns the mapped domain object", async () => {
     const course = await asA.createCourse({
       name: "Triết học",
@@ -615,6 +682,8 @@ describe("createCourse", () => {
     expect(course.color).toBe("amber");
     expect(course.description).toBe("");
     expect(course.code).toBeUndefined();
+    expect(course.milestones).toMatchObject([{ name: null, dueAt: "2026-12-15T00:00:00.000Z" }]);
+    expect((await asA.getCourse(course.id)).course.milestones).toEqual(course.milestones);
     const row = db.prepare("select user_id from courses where id = ?").get(course.id) as {
       user_id: string;
     };
@@ -630,6 +699,15 @@ describe("createCourse", () => {
         examDate: "2026-12-15T00:00:00Z",
       }),
     ).rejects.toThrow(/CHECK constraint failed/);
+  });
+
+  it("rolls back course creation when its initial milestone insert fails", async () => {
+    db.exec(`create trigger reject_milestone before insert on course_milestones
+             begin select raise(abort, 'test milestone failure'); end`);
+    await expect(asA.createCourse({
+      name: "Rollback", goal: "", color: "primary", examDate: "2026-12-15T00:00:00Z",
+    })).rejects.toThrow(/test milestone failure/);
+    expect(await asA.getCourses()).toEqual([]);
   });
 });
 
@@ -815,6 +893,44 @@ describe("getLessonForMaterial", () => {
 });
 
 describe("createLesson", () => {
+  it("returns the same first lesson to simultaneous callers and stores one row", async () => {
+    seedCourse(USER_A, "c1");
+    seedMaterial(USER_A, "c1", "concurrent-material");
+
+    const [first, second] = await Promise.all([
+      asA.createLesson("concurrent-material", LESSON_RESULT),
+      providerFor(USER_A, "Alice").createLesson("concurrent-material", {
+        ...LESSON_RESULT,
+        title: "Other tab",
+      }),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(db.prepare("select id from lessons where material_id = ?").all("concurrent-material"))
+      .toEqual([{ id: first.id }]);
+  });
+
+  it("selects the earliest owned lesson, breaking ties by ID, and keeps legacy duplicates", async () => {
+    seedCourse(USER_A, "c1");
+    seedMaterial(USER_A, "c1", "legacy-material");
+    seedMaterial(USER_A, "c1", "empty-material");
+    seedCourse(USER_B, "c2");
+    seedMaterial(USER_B, "c2", "foreign-material");
+    seedLesson(USER_B, "c2", "foreign-material", "foreign-lesson");
+    seedLesson(USER_A, "c1", "legacy-material", "legacy-z");
+    seedLesson(USER_A, "c1", "legacy-material", "legacy-b");
+    seedLesson(USER_A, "c1", "legacy-material", "legacy-a");
+    db.prepare("update lessons set created_at = ? where id = ?")
+      .run("2026-11-27T00:00:00Z", "legacy-a");
+
+    expect(await asA.getLinkedLessonIds(["legacy-material", "empty-material", "foreign-material"]))
+      .toEqual({ "legacy-material": "legacy-b" });
+    expect((await asA.getLessonForMaterial("legacy-material"))?.id).toBe("legacy-b");
+    expect((await asA.createLesson("legacy-material", LESSON_RESULT)).title).toBe("Lesson legacy-b");
+    expect(db.prepare("select id from lessons where material_id = ? order by id").all("legacy-material"))
+      .toEqual([{ id: "legacy-a" }, { id: "legacy-b" }, { id: "legacy-z" }]);
+  });
+
   it("inserts an ai lesson under the own material's course and parses sections", async () => {
     seedCourse(USER_A, "c1");
     seedMaterial(USER_A, "c1", "m1");
@@ -992,6 +1108,29 @@ describe("createFlashcards", () => {
   });
 });
 
+describe("createManualFlashcard", () => {
+  it("adds a due card without changing existing cards or their review state", async () => {
+    seedCourse(USER_A, "c1");
+    seedMaterial(USER_A, "c1", "m1");
+    seedLesson(USER_A, "c1", "m1", "l1");
+    seedCard(USER_A, "c1", "l1", "existing", "2025-01-01T00:00:00.000Z");
+    await asA.rateFlashcard("existing", "good");
+    const [existing] = await asA.getLessonFlashcards("l1");
+
+    await asA.createManualFlashcard("l1", { front: "New", back: "Answer", topic: "Topic" });
+
+    const cards = await asA.getLessonFlashcards("l1");
+    expect(cards).toContainEqual(existing);
+    const added = cards.find((card) => card.id !== existing.id)!;
+    expect(added).toMatchObject({ source: "manual", courseId: "c1", lessonId: "l1", srs: { reps: 0 } });
+    expect(await asA.getDueFlashcards("c1")).toContainEqual(added);
+    await asA.rateFlashcard(added.id, "good");
+    expect(await asA.getLessonFlashcards("l1")).toContainEqual(
+      expect.objectContaining({ id: added.id, source: "manual", srs: expect.objectContaining({ reps: 1 }) }),
+    );
+  });
+});
+
 describe("updateFlashcard", () => {
   it("flips an unedited ai card to ai_edited", async () => {
     seedCourse(USER_A, "c1");
@@ -1155,7 +1294,7 @@ describe("updateQuiz", () => {
     seedQuiz(USER_A, "c1", null, "q1");
 
     const questions = [{ ...QUIZ_QUESTIONS[0], id: "q-fixed" }] as never;
-    await asA.updateQuiz("q1", questions, "ai_edited");
+    expect(await asA.updateQuiz("q1", questions, "ai_edited", 0)).toBe(true);
 
     const row = db.prepare("select questions, source from quizzes where id = ?").get("q1") as {
       questions: string;
@@ -1169,7 +1308,7 @@ describe("updateQuiz", () => {
     seedCourse(USER_B, "b-course");
     seedQuiz(USER_B, "b-course", null, "b-quiz");
 
-    await asA.updateQuiz("b-quiz", [] as never, "ai_edited");
+    expect(await asA.updateQuiz("b-quiz", [], "ai_edited", 0)).toBe(false);
 
     const row = db.prepare("select questions, source from quizzes where id = ?").get("b-quiz") as {
       questions: string;
@@ -1180,6 +1319,59 @@ describe("updateQuiz", () => {
   });
 });
 
+describe("appendQuizQuestion", () => {
+  it("allows the 40th question but rejects a concurrent append without modifying the quiz", async () => {
+    seedCourse(USER_A, "c1");
+    const questions = Array.from({ length: 39 }, (_, index) => ({ ...QUIZ_QUESTIONS[0], id: `question-${index}` }));
+    seedQuiz(USER_A, "c1", null, "q1", { questions: JSON.stringify(questions) });
+    const original = await asA.getQuiz("q1");
+    const added = { id: "new-a", type: "true_false", prompt: "New?", answer: true, topic: "", explanation: "" } as const;
+
+    const result = await Promise.all([
+      asA.appendQuizQuestion("q1", added),
+      asA.appendQuizQuestion("q1", { ...added, id: "new-b" }),
+    ]);
+
+    expect(result.filter(Boolean)).toHaveLength(1);
+    const updated = await asA.getQuiz("q1");
+    expect(updated.questions).toHaveLength(40);
+    expect(updated.questions.slice(0, -1)).toEqual(original.questions);
+    expect(updated.version).toBe(original.version + 1);
+    expect(await asA.appendQuizQuestion("q1", { ...added, id: "new-c" })).toBe(false);
+    expect(await asA.getQuiz("q1")).toEqual(updated);
+  });
+
+  it("keeps existing question IDs and attempts, rejects a stale attempt and accepts the reloaded quiz", async () => {
+    seedCourse(USER_A, "c1");
+    seedQuiz(USER_A, "c1", null, "q1", {
+      questions: JSON.stringify(QUIZ_QUESTIONS.map((question, index) => ({ ...question, id: `q-${index}` }))),
+    });
+    const original = await asA.getQuiz("q1");
+    const input = {
+      quizId: "q1", courseId: "c1", quizVersion: original.version,
+      scorePct: 0, correctCount: 0, totalCount: original.questions.length, perQuestion: [],
+    };
+    const previous = await asA.insertQuizAttempt(input);
+    expect(previous).not.toBeNull();
+    const before = db.prepare("select * from quiz_attempts").all();
+    const question = { id: "new-question", type: "fill", prompt: "New?", acceptedAnswers: ["yes"], topic: "", explanation: "" } as const;
+    const added = { ...question, acceptedAnswers: [...question.acceptedAnswers] };
+
+    expect(await asA.appendQuizQuestion("q1", added)).toBe(true);
+    const latest = await asA.getQuiz("q1");
+    expect(latest.questions).toEqual([...original.questions, added]);
+    expect(latest.source).toBe("ai_edited");
+    expect(latest.version).toBe(original.version + 1);
+    expect(await asA.updateQuiz("q1", original.questions, "ai", original.version)).toBe(false);
+    expect(await asA.getQuiz("q1")).toEqual(latest);
+    expect(await asA.insertQuizAttempt(input)).toBeNull();
+    expect(db.prepare("select * from quiz_attempts").all()).toEqual(before);
+    expect(await asA.insertQuizAttempt({
+      ...input, quizVersion: latest.version, totalCount: latest.questions.length,
+    })).toMatchObject({ totalCount: latest.questions.length });
+  });
+});
+
 describe("insertQuizAttempt", () => {
   it("records an append-only attempt with a completed_at and parsed per-question", async () => {
     seedCourse(USER_A, "c1");
@@ -1187,6 +1379,7 @@ describe("insertQuizAttempt", () => {
 
     const attempt = await asA.insertQuizAttempt({
       quizId: "q1",
+      quizVersion: 0,
       courseId: "c1",
       scorePct: 60,
       correctCount: 6,
@@ -1197,6 +1390,7 @@ describe("insertQuizAttempt", () => {
       ],
     });
 
+    if (!attempt) throw new Error("Expected an attempt");
     expect(attempt.scorePct).toBe(60);
     expect(attempt.perQuestion).toHaveLength(2);
     expect(attempt.completedAt).toBeTruthy();
@@ -1648,6 +1842,93 @@ describe("getStudyPlan / setPlanEntryStatus", () => {
   });
 });
 
+describe("linked study-plan entries", () => {
+  const date = "2026-11-29";
+  const at = "2026-11-28T18:00:00.000Z"; // Next calendar day in Vietnam.
+  const due = "2026-11-28T17:00:00.000Z";
+  const plan = { title: "Practice", date, plannedMinutes: 20, courseId: "mine" };
+  const viewer = () => providerFor(USER_A, "Alice", { now: () => new Date(at) });
+
+  function content() {
+    seedCourse(USER_A, "mine");
+    seedMaterial(USER_A, "mine", "material");
+    seedLesson(USER_A, "mine", "material", "lesson");
+    seedQuiz(USER_A, "mine", "lesson", "quiz");
+    seedQuiz(USER_A, "mine", "lesson", "other");
+    seedCard(USER_A, "mine", "lesson", "first", due);
+    seedCard(USER_A, "mine", "lesson", "last", due);
+  }
+
+  it("offers owned targets, rejects foreign links, and allows unlinking an open item", async () => {
+    content();
+    seedCourse(USER_B, "foreign");
+    seedQuiz(USER_B, "foreign", null, "foreign-quiz");
+    const provider = viewer();
+    const all = await provider.getStudyPlanTargets();
+    expect(all.map(({ id, activity }) => [id, activity])).toEqual(expect.arrayContaining([
+      ["lesson", "lesson"], ["lesson", "flashcards"], ["quiz", "quiz"],
+    ]));
+    expect(all.some(({ id }) => id === "foreign-quiz")).toBe(false);
+    expect(await provider.saveStudyPlanEntry({ ...plan, activity: "quiz", targetId: "foreign-quiz" })).toBe(false);
+    expect(await provider.saveStudyPlanEntry({ ...plan, activity: "quiz", targetId: "quiz" })).toBe(true);
+    const [entry] = await provider.getStudyPlan();
+    expect(entry.targetId).toBe("quiz");
+    await provider.setPlanEntryStatus(entry.id, "done");
+    expect((await provider.getStudyPlan())[0].status).toBe("planned");
+    expect(await provider.saveStudyPlanEntry({ ...plan, id: entry.id, activity: "quiz" })).toBe(true);
+    await provider.setPlanEntryStatus(entry.id, "done");
+    expect((await provider.getStudyPlan())[0]).toMatchObject({ status: "done", targetId: undefined });
+  });
+
+  it("completes one due entry for an accepted submission, including a low score, and leaves other items alone", async () => {
+    content();
+    const provider = viewer();
+    for (const [title, scheduled, targetId] of [
+      ["today", date, "quiz"], ["previous", "2026-11-28", "quiz"], ["future", "2026-11-30", "quiz"],
+      ["other", date, "other"], ["manual", date, undefined],
+    ] as const) await provider.saveStudyPlanEntry({ ...plan, title, date: scheduled, activity: "quiz", targetId });
+    const attempt = { quizId: "quiz", quizVersion: 0, courseId: "mine", scorePct: 0, correctCount: 0, totalCount: 1, perQuestion: [] };
+    const entries = async () => Object.fromEntries((await provider.getStudyPlan()).map((entry) => [entry.title, entry]));
+    expect(await provider.insertQuizAttempt({ ...attempt, quizVersion: 1 })).toBeNull();
+    expect((await entries()).today.status).toBe("planned");
+    expect(await provider.insertQuizAttempt(attempt)).not.toBeNull();
+    let result = await entries();
+    expect(result.today).toMatchObject({ status: "done", completedAutomatically: true });
+    for (const title of ["previous", "future", "other", "manual"]) expect(result[title].status).toBe("planned");
+    await provider.setPlanEntryStatus(result.today.id, "planned");
+    expect((await entries()).today.status).toBe("done");
+    await provider.deleteCourse("mine");
+    result = await entries();
+    expect(result.today).toMatchObject({ status: "done", completedAutomatically: true, targetId: undefined });
+    expect(result.future).toMatchObject({ status: "planned", targetId: undefined, courseId: undefined });
+  });
+
+  it("requires a qualified lesson read and the last due card of the exact deck", async () => {
+    content();
+    const provider = viewer();
+    await provider.saveStudyPlanEntry({ ...plan, activity: "lesson", targetId: "lesson" });
+    await provider.saveStudyPlanEntry({ ...plan, activity: "flashcards", targetId: "lesson" });
+    const status = async (activity: string) => (await provider.getStudyPlan()).find((entry) => entry.activity === activity)?.status;
+    await provider.recordStudySession({ kind: "lesson", courseId: "mine", elapsedMs: 1_000, lessonId: "lesson" });
+    expect(await status("lesson")).toBe("planned");
+    await provider.recordStudySession({ kind: "lesson", courseId: "mine", elapsedMs: 60_000, lessonId: "lesson" });
+    expect(await status("lesson")).toBe("done");
+    await provider.rateFlashcard("first", "good");
+    await provider.rateFlashcard("last", "again");
+    expect(await status("flashcards")).toBe("planned");
+    await provider.rateFlashcard("last", "good");
+    expect(await status("flashcards")).toBe("done");
+  });
+
+  it("replans a missed item if the learner reschedules its date", async () => {
+    content();
+    seedPlanEntry(USER_A, "missed", "mine", "2026-11-28", "missed", 20);
+    const provider = viewer();
+    expect(await provider.saveStudyPlanEntry({ ...plan, id: "missed", activity: "lesson", targetId: "lesson" })).toBe(true);
+    expect((await provider.getStudyPlan())[0]).toMatchObject({ status: "planned", targetId: "lesson", calendarDay: date });
+  });
+});
+
 // ---------- getProgress ----------
 
 describe("getProgress", () => {
@@ -2086,11 +2367,9 @@ function seedGrant(userId: string, id: string, kind: string, periodKey: string, 
 }
 
 function seedLibraryXp(userId: string, amount: number) {
-  // The xp_ledger CHECKs bind amount to the source rule (quiz = 20), so the
-  // seed writes amount/20 valid rows instead of one arbitrary row.
-  const rows = Math.round(amount / 20);
+  const rows = amount / 10;
   const statement = db.prepare(
-    "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 20, 'quiz', ?, ?)",
+    "insert into xp_ledger (id, user_id, amount, source, description, awarded_at) values (?, ?, 10, 'library_upload', ?, ?)",
   );
   for (let i = 0; i < rows; i += 1) {
     statement.run(`lib-xp-${userId}-${amount}-${i}`, userId, `lib-xp-${amount}-${i}`, LIBRARY_NOW.toISOString());
@@ -2124,14 +2403,27 @@ describe("getLibraryCatalog", () => {
 
     const catalog = await asA.getLibraryCatalog();
     expect(catalog.schools.map((s) => s.id)).toEqual(["school-a", "school-b"]);
-    expect(catalog.schools[1]).toEqual({ id: "school-b", name: "Trường B", shortName: "TB" });
+    expect(catalog.schools[1]).toEqual({ id: "school-b", name: "Trường B", shortName: "TB", documentCount: 0 });
     expect(catalog.subjects.map((s) => s.id)).toEqual(["subject-a", "subject-b"]);
   });
 
   it("keeps a school without a short name optional", async () => {
     seedSchool("school-plain", "Trường không tên viết tắt");
     const catalog = await asA.getLibraryCatalog();
-    expect(catalog.schools[0]).toEqual({ id: "school-plain", name: "Trường không tên viết tắt" });
+    expect(catalog.schools[0]).toEqual({ id: "school-plain", name: "Trường không tên viết tắt", documentCount: 0 });
+  });
+
+  it("counts published documents from any owner and includes empty and removed-only schools", async () => {
+    seedSchool("school-a", "Trường A");
+    seedSchool("removed-only", "Trường B");
+    seedSchool("empty", "Trường C");
+    seedSubject("subject-a", "Giải tích");
+    seedLibraryDoc(USER_A, "one");
+    seedLibraryDoc(USER_B, "two");
+    seedLibraryDoc(USER_A, "removed", { status: "removed" });
+    seedLibraryDoc(USER_A, "removed-other-school", { schoolId: "removed-only", status: "removed" });
+    expect((await asA.getLibraryCatalog()).schools.map(({ id, documentCount }) => [id, documentCount]))
+      .toEqual([["school-a", 2], ["removed-only", 0], ["empty", 0]]);
   });
 });
 
@@ -2167,8 +2459,6 @@ describe("getLibraryDocuments", () => {
   });
 
   it("filters by school and subject", async () => {
-    // Distinct created_at values: the browse order is created_at desc and a
-    // tie has no defined order.
     seedLibraryDoc(USER_A, "lib-1", { schoolId: "school-b", subjectId: "subject-b", createdAt: "2026-10-21T00:00:00Z" });
     seedLibraryDoc(USER_A, "lib-2", { schoolId: "school-a", subjectId: "subject-b", createdAt: "2026-10-22T00:00:00Z" });
     seedLibraryDoc(USER_A, "lib-3", { schoolId: "school-a", subjectId: "subject-a", createdAt: "2026-10-23T00:00:00Z" });
@@ -2187,6 +2477,24 @@ describe("getLibraryDocuments", () => {
       "lib-1",
     ]);
   });
+
+  it("continues a filtered page through timestamp ties while a newer document is published", async () => {
+    const filter = { schoolId: "school-a", subjectId: "subject-a" };
+    for (const id of ["a", "d", "b", "c", "e"]) seedLibraryDoc(USER_A, id, filter);
+    seedLibraryDoc(USER_B, "z-other-subject", { ...filter, subjectId: "subject-b" });
+    seedLibraryDoc(USER_B, "z-other-school", { ...filter, schoolId: "school-b" });
+    seedLibraryDoc(USER_B, "z-removed", { ...filter, status: "removed" });
+    const first = await asA.getLibraryDocuments(filter, { limit: 2 });
+    expect(first.map(({ id }) => id)).toEqual(["e", "d"]);
+    expect(first[1].createdAt).toBe("2026-10-20T00:00:00Z");
+    seedLibraryDoc(USER_B, "new", { ...filter, createdAt: "2026-10-21T00:00:00Z" });
+
+    const second = await asA.getLibraryDocuments(filter, { limit: 2, cursor: first[1] });
+    const third = await asA.getLibraryDocuments(filter, { limit: 2, cursor: second[1] });
+    expect(second.map(({ id }) => id)).toEqual(["c", "b"]);
+    expect(third.map(({ id }) => id)).toEqual(["a"]);
+    expect((await asA.getLibraryDocuments(filter, { limit: 2 })).map(({ id }) => id)).toEqual(["new", "e"]);
+  });
 });
 
 describe("getLibraryDocument", () => {
@@ -2200,7 +2508,7 @@ describe("getLibraryDocument", () => {
     const detail = await asA.getLibraryDocument("lib-txt");
     expect(detail.text).toBe("nội dung txt");
     expect(detail.previewHtml).toBeUndefined();
-    expect(detail.previewUrl).toBeUndefined();
+    expect(detail).not.toHaveProperty("previewUrl");
   });
 
   it("returns the docx document's upload-time HTML as the preview", async () => {
@@ -2208,22 +2516,60 @@ describe("getLibraryDocument", () => {
     const detail = await asA.getLibraryDocument("lib-docx");
     expect(detail.previewHtml).toBe("<p>chuyển đổi</p>");
     expect(detail.text).toBeUndefined();
-    expect(detail.previewUrl).toBeUndefined();
+    expect(detail).not.toHaveProperty("previewUrl");
   });
 
-  it("signs an inline presigned URL for the pdf preview and never for txt", async () => {
+  it("returns a pending or ready page count without signing the original", async () => {
     const presign = vi.fn(async () => "https://r2.example/signed");
     const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presign });
     seedLibraryDoc(USER_A, "lib-pdf", { type: "pdf", storagePath: "a-user/lib-pdf.pdf" });
 
-    const detail = await provider.getLibraryDocument("lib-pdf");
-    expect(detail.previewUrl).toBe("https://r2.example/signed");
-    expect(presign).toHaveBeenCalledWith({
-      storagePath: "a-user/lib-pdf.pdf",
-      mode: "inline",
-      filename: "library-lib-pdf.pdf",
-      expiresInSeconds: 300,
+    expect(await provider.getLibraryDocument("lib-pdf")).not.toHaveProperty("pdfPageCount");
+    db.prepare("insert into library_pdf_previews (document_id, page_count, next_page) values (?, 35, 21)").run("lib-pdf");
+    const ready = await provider.getLibraryDocument("lib-pdf");
+    expect(ready.pdfPageCount).toBe(35);
+    expect(JSON.stringify(ready)).not.toContain("a-user/lib-pdf.pdf");
+    expect(ready).not.toHaveProperty("previewUrl");
+    expect(presign).not.toHaveBeenCalled();
+  });
+
+  it("serves a published PDF owned by another account without credits and denies new pages after removal", async () => {
+    seedLibraryDoc(USER_B, "lib-shared", { type: "pdf" });
+    seedLibraryDoc(USER_B, "lib-txt", { type: "txt" });
+    db.prepare("insert into library_pdf_previews (document_id, page_count, next_page) values (?, 35, 2)").run("lib-shared");
+    const readLibraryPreview = vi.fn(async () => new Response(new Uint8Array([137, 80, 78, 71])).body);
+    const reader = providerFor(USER_A, "Alice", { readLibraryPreview });
+    const guest = providerFor(USER_A, "Alice", {
+      readLibraryPreview,
+      resolveUser: async () => { throw new Error("not signed in"); },
     });
+    await expect(guest.getLibraryPdfPage("lib-shared", 1)).rejects.toThrow("not signed in");
+    expect(await reader.getLibraryPdfPage("lib-shared", 1)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-txt", 1)).toBeNull();
+    db.prepare("update library_pdf_previews set next_page = 21 where document_id = ?").run("lib-shared");
+    expect(await reader.getLibraryPdfPage("lib-shared", 21)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-shared", 20)).not.toBeNull();
+    // Pre-cap checkpoints can already have page 21 on disk. Keep it private.
+    db.prepare("update library_pdf_previews set next_page = 36 where document_id = ?").run("lib-shared");
+    expect(await reader.getLibraryPdfPage("lib-shared", 21)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-shared", 36)).toBeNull();
+    expect(await reader.getLibraryPdfPage("lib-shared", 0)).toBeNull();
+    expect(await new Response(await reader.getLibraryPdfPage("lib-shared", 1)).bytes()).toEqual(new Uint8Array([137, 80, 78, 71]));
+    expect(readLibraryPreview.mock.calls).toEqual([
+      ["library-previews/pdf/v1/lib-shared/20.png"], ["library-previews/pdf/v1/lib-shared/1.png"],
+    ]);
+    db.prepare("update library_documents set status = 'removed' where id = ?").run("lib-shared");
+    expect(await reader.getLibraryPdfPage("lib-shared", 17)).toBeNull();
+    expect(readLibraryPreview).toHaveBeenCalledTimes(2);
+    expect(downloadRows(USER_A)).toEqual([]);
+  });
+
+  it("returns bounded excerpts without the tail of legacy TXT and DOCX rows", async () => {
+    const start = "Đ".repeat(6_000);
+    seedLibraryDoc(USER_A, "long-txt", { rawText: start + "MARKER" });
+    seedLibraryDoc(USER_A, "long-docx", { type: "docx", previewHtml: `<p><em>${start}MARKER</em></p>` });
+    expect((await asA.getLibraryDocument("long-txt")).text).toBe(start);
+    expect((await asA.getLibraryDocument("long-docx")).previewHtml).toBe(`<p><em>${start}</em></p>`);
   });
 
   it("is shared content: A reads B's published document", async () => {
@@ -2240,6 +2586,18 @@ describe("getLibraryDocument", () => {
 });
 
 describe("downloadLibraryDocument (credits wallet)", () => {
+  it("ignores study XP for new credit grants and keeps existing credits spendable", async () => {
+    const provider = providerFor(USER_A, "Alice", { createPresignedGetUrl: async () => "https://r2.example/signed" });
+    for (let i = 0; i < 25; i += 1) {
+      seedLedger(USER_A, 20, new Date(Date.UTC(2026, 9, 1, 0, 0, i)).toISOString());
+    }
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 0, level: 1, xp: 0 });
+    expect(await provider.downloadLibraryDocument("lib-b")).toMatchObject({ ok: false, reason: "insufficientCredits" });
+    seedGrant(USER_A, "existing-credit", "level_up", "2", 1);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 1, level: 1, xp: 0 });
+    expect(await provider.downloadLibraryDocument("lib-b")).toMatchObject({ ok: true });
+    expect(grantRows(USER_A)).toEqual([{ kind: "level_up", period_key: "2", amount: 1 }]);
+  });
   const presignStub = vi.fn(async () => "https://r2.example/signed");
 
   beforeEach(() => {
@@ -2397,6 +2755,65 @@ describe("downloadLibraryDocument (credits wallet)", () => {
     expect(libraryDocRow("lib-b")!.downloads_count).toBe(1);
   });
 
+  it("spends the last credit only once across concurrent requests for different documents", async () => {
+    seedLibraryDoc(USER_B, "lib-other", { type: "txt" });
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    seedGrant(USER_B, "other-wallet", "weekly", "seeded", 5);
+    const options = { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub };
+    const results = await Promise.all([
+      providerFor(USER_A, "Alice", options).downloadLibraryDocument("lib-b"),
+      providerFor(USER_A, "Alice", options).downloadLibraryDocument("lib-other"),
+    ]);
+
+    expect(results.filter((result) => result.ok)).toEqual([{ ok: true, url: "https://r2.example/signed" }]);
+    expect(results.filter((result) => !result.ok)).toMatchObject([
+      { ok: false, reason: "insufficientCredits", wallet: { balance: 0 } },
+    ]);
+    const winner = results[0].ok ? "lib-b" : "lib-other";
+    expect(downloadRows(USER_A)).toEqual([{ document_id: winner }]);
+    expect(downloadRows(USER_B)).toEqual([]);
+    expect(grantRows(USER_A)).toHaveLength(1);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(Number(winner === "lib-b"));
+    expect(libraryDocRow("lib-other")!.downloads_count).toBe(Number(winner === "lib-other"));
+  });
+
+  it("denies a document removed between the preliminary read and the spend", async () => {
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    const signer = vi.fn(async () => {
+        db.prepare("update library_documents set status = 'removed' where id = ?").run("lib-b");
+        return "https://r2.example/signed";
+    });
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: signer });
+
+    await expect(provider.downloadLibraryDocument("lib-b")).rejects.toThrow(/Library document not found/);
+    expect(downloadRows(USER_A)).toEqual([]);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(0);
+    expect(signer).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back the spend if the document counter update fails", async () => {
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    db.exec(`create trigger reject_library_counter before update of downloads_count on library_documents
+      begin select raise(abort, 'counter update failed'); end;`);
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub });
+
+    await expect(provider.downloadLibraryDocument("lib-b")).rejects.toThrow(/counter update failed/);
+    expect(downloadRows(USER_A)).toEqual([]);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(0);
+    expect(presignStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last credit and counter if URL signing fails", async () => {
+    seedGrant(USER_A, "last-credit", "weekly", "seeded", 1);
+    presignStub.mockRejectedValueOnce(new Error("signing unavailable"));
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub });
+    await expect(provider.downloadLibraryDocument("lib-b")).rejects.toThrow(/signing unavailable/);
+    expect(downloadRows(USER_A)).toEqual([]);
+    expect(libraryDocRow("lib-b")!.downloads_count).toBe(0);
+    expect(await provider.downloadLibraryDocument("lib-b")).toMatchObject({ ok: true });
+    expect(downloadRows(USER_A)).toHaveLength(1);
+  });
+
   it("throws for a missing id and refuses a removed document", async () => {
     seedLibraryDoc(USER_A, "lib-gone", { status: "removed" });
     const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, createPresignedGetUrl: presignStub });
@@ -2481,6 +2898,17 @@ describe("findLibraryDocumentByHash / createLibraryDocument (phase 9c upload)", 
     };
   }
 
+  it("publishes only one document for equivalent concurrent uploads", async () => {
+    const input = uploadInput();
+    const results = await Promise.allSettled([
+      asA.createLibraryDocument(input),
+      asB.createLibraryDocument(input),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(db.prepare("select count(*) as n from library_documents where file_hash = ?")
+      .get(input.fileHash)).toEqual({ n: 1 });
+  });
+
   it("stores the row, uploads under library/<id>.<type> and awards +10 XP", async () => {
     const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW });
 
@@ -2528,6 +2956,62 @@ describe("findLibraryDocumentByHash / createLibraryDocument (phase 9c upload)", 
     expect(
       (db.prepare("select count(*) as n from xp_ledger where user_id = ?").get(USER_A) as { n: number }).n,
     ).toBe(0);
+  });
+
+  it("publishes a new PDF and its job together only after the original upload completes", async () => {
+    let finishUpload!: () => void;
+    let uploadStarted!: () => void;
+    const started = new Promise<void>((resolve) => { uploadStarted = resolve; });
+    uploadMaterialFile.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishUpload = resolve;
+      uploadStarted();
+    }));
+    const created = asA.createLibraryDocument(uploadInput({ type: "pdf" }));
+    await started;
+    expect(db.prepare("select user_id, state from library_original_uploads").all())
+      .toEqual([{ user_id: USER_A, state: "uploading" }]);
+    expect(db.prepare("select id from library_documents where type = 'pdf'").all()).toEqual([]);
+    expect(db.prepare("select document_id from library_pdf_previews").all()).toEqual([]);
+    finishUpload();
+    const { id } = await created;
+    expect(libraryDocRow(id)).toMatchObject({ status: "published", type: "pdf" });
+    expect(db.prepare("select document_id, next_page from library_pdf_previews").all())
+      .toEqual([{ document_id: id, next_page: 1 }]);
+    expect(db.prepare("select document_id from library_original_uploads").all()).toEqual([]);
+  });
+
+  it("keeps the orphan key for retry when publish rolls back and R2 delete fails", async () => {
+    const originals = new Set<string>();
+    uploadMaterialFile.mockImplementation(async (key) => { originals.add(key); });
+    const remove = vi.fn<(key: string) => Promise<void>>().mockRejectedValueOnce(new Error("R2 down"));
+    const provider = providerFor(USER_A, "Alice", { now: () => LIBRARY_NOW, deleteLibraryOriginal: remove });
+    db.exec(`create trigger reject_preview_job before insert on library_pdf_previews
+      begin select raise(abort, 'job insert failed'); end;`);
+    await expect(provider.createLibraryDocument(uploadInput({ type: "pdf" }))).rejects.toThrow(/job insert failed/);
+    const [key] = originals;
+    expect(remove).toHaveBeenCalledWith(key);
+    expect(db.prepare("select user_id, storage_path, state from library_original_uploads").all())
+      .toEqual([{ user_id: USER_A, storage_path: key, state: "cleanup" }]);
+    expect(db.prepare("select id from library_documents where type = 'pdf'").all()).toEqual([]);
+    expect(db.prepare("select document_id from library_pdf_previews").all()).toEqual([]);
+  });
+
+  it("keeps the original when D1 commits publication but its response is lost", async () => {
+    const base = sqliteTransport(db);
+    const losingClient = new D1Client({ accountId: "a", databaseId: "d", apiToken: "t" }, async (url, init) => {
+      const response = await base(url, init);
+      if (typeof init.body === "string" && JSON.parse(init.body).batch?.[0]?.sql.includes("insert into library_documents")) {
+        throw new Error("response lost");
+      }
+      return response;
+    });
+    const remove = vi.fn(async () => {});
+    const provider = providerFor(USER_A, "Alice", { client: losingClient, deleteLibraryOriginal: remove });
+    const { id } = await provider.createLibraryDocument(uploadInput({ type: "pdf" }));
+    expect(libraryDocRow(id)).toMatchObject({ status: "published" });
+    expect(db.prepare("select document_id from library_pdf_previews").all()).toEqual([{ document_id: id }]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(db.prepare("select document_id from library_original_uploads").all()).toEqual([]);
   });
 
   it("caps the XP award at 3 uploads per local day; the 4th stores without XP", async () => {
@@ -2616,5 +3100,189 @@ describe("findLibraryDocumentByHash / createLibraryDocument (phase 9c upload)", 
     expect(paths).toHaveLength(2);
     expect(new Set(paths).size).toBe(2);
     expect(paths.every((p) => p.startsWith("library/"))).toBe(true);
+  });
+});
+
+describe("task management", () => {
+  const minutes = { priority: 4, difficulty: 3, estimatedMinutes: 90 };
+
+  it("creates tasks with and without a course, defaulting to todo", async () => {
+    const course = await asA.createCourse({ name: "Calc 2", goal: "", color: "primary" });
+    expect(await asA.saveTask({ title: "Làm bài tập chuỗi số", deadline: "2026-12-10", ...minutes, courseId: course.id })).toBe(true);
+    expect(await asA.saveTask({ title: "Chuẩn bị thuyết trình", deadline: "2026-12-12", priority: 2, difficulty: 2, estimatedMinutes: 45 })).toBe(true);
+    const tasks = await asA.getTasks();
+    expect(tasks).toHaveLength(2);
+    expect(tasks.find((t) => t.title === "Làm bài tập chuỗi số")).toMatchObject({
+      courseId: course.id,
+      status: "todo",
+      deadline: "2026-12-10T00:00:00.000Z",
+      ...minutes,
+    });
+    expect(tasks.find((t) => t.title === "Chuẩn bị thuyết trình")?.courseId).toBeUndefined();
+    expect(await asB.getTasks()).toEqual([]);
+  });
+
+  it("rejects a foreign or missing course and inserts nothing", async () => {
+    const foreign = await asB.createCourse({ name: "B course", goal: "", color: "primary" });
+    expect(await asA.saveTask({ title: "Việc của A", deadline: "2026-12-10", ...minutes, courseId: foreign.id })).toBe(false);
+    expect(await asA.saveTask({ title: "Việc của A", deadline: "2026-12-10", ...minutes, courseId: "no-such-course" })).toBe(false);
+    expect(await asA.getTasks()).toEqual([]);
+  });
+
+  it("edits fields while keeping the id and current status", async () => {
+    expect(await asA.saveTask({ title: "Báo cáo", deadline: "2026-12-20", priority: 3, difficulty: 3, estimatedMinutes: 60 })).toBe(true);
+    const [created] = await asA.getTasks();
+    await asA.setTaskStatus(created.id, "in_progress");
+    const course = await asA.createCourse({ name: "DSA", goal: "", color: "primary" });
+    expect(await asA.saveTask({
+      id: created.id, title: "Báo cáo Dijkstra", deadline: "2026-12-05",
+      priority: 5, difficulty: 4, estimatedMinutes: 180, courseId: course.id,
+    })).toBe(true);
+    const [edited] = await asA.getTasks();
+    expect(edited).toMatchObject({
+      id: created.id,
+      status: "in_progress",
+      title: "Báo cáo Dijkstra",
+      deadline: "2026-12-05T00:00:00.000Z",
+      priority: 5,
+      difficulty: 4,
+      estimatedMinutes: 180,
+      courseId: course.id,
+    });
+  });
+
+  it("lets an edit clear the course", async () => {
+    const course = await asA.createCourse({ name: "Calc 2", goal: "", color: "primary" });
+    expect(await asA.saveTask({ title: "Việc có môn", deadline: "2026-12-10", ...minutes, courseId: course.id })).toBe(true);
+    const [created] = await asA.getTasks();
+    expect(await asA.saveTask({ id: created.id, title: "Việc không môn", deadline: "2026-12-11", priority: 1, difficulty: 1, estimatedMinutes: 15 })).toBe(true);
+    const [edited] = await asA.getTasks();
+    expect(edited.courseId).toBeUndefined();
+  });
+
+  it("rejects edits of foreign or missing tasks", async () => {
+    expect(await asB.saveTask({ title: "Việc của B", deadline: "2026-12-10", ...minutes })).toBe(true);
+    const [bTask] = await asB.getTasks();
+    expect(await asA.saveTask({ id: bTask.id, title: "Chiếm quyền", deadline: "2026-12-01", priority: 1, difficulty: 1, estimatedMinutes: 1 })).toBe(false);
+    expect(await asA.saveTask({ id: "missing-task", title: "Không tồn tại", deadline: "2026-12-01", priority: 1, difficulty: 1, estimatedMinutes: 1 })).toBe(false);
+    expect(await asB.getTasks()).toEqual([expect.objectContaining({ title: "Việc của B" })]);
+    expect(await asA.getTasks()).toEqual([]);
+  });
+
+  it("reorders by the edited deadline", async () => {
+    expect(await asA.saveTask({ title: "Muộn", deadline: "2026-12-20", ...minutes })).toBe(true);
+    expect(await asA.saveTask({ title: "Sớm", deadline: "2026-12-25", ...minutes })).toBe(true);
+    expect((await asA.getTasks()).map((t) => t.title)).toEqual(["Muộn", "Sớm"]);
+    const muon = (await asA.getTasks())[0];
+    expect(await asA.saveTask({ id: muon.id, title: "Muộn hơn nữa", deadline: "2026-12-30", ...minutes })).toBe(true);
+    expect((await asA.getTasks()).map((t) => t.title)).toEqual(["Sớm", "Muộn hơn nữa"]);
+  });
+
+  it("deletes only the session user's task", async () => {
+    expect(await asA.saveTask({ title: "Việc của A", deadline: "2026-12-10", ...minutes })).toBe(true);
+    expect(await asB.saveTask({ title: "Việc của B", deadline: "2026-12-11", ...minutes })).toBe(true);
+    const aTask = (await asA.getTasks())[0];
+    const bTask = (await asB.getTasks())[0];
+    expect(await asA.deleteTask(bTask.id)).toBe(false);
+    expect((await asB.getTasks())).toHaveLength(1);
+    expect(await asA.deleteTask(aTask.id)).toBe(true);
+    expect(await asA.getTasks()).toEqual([]);
+    expect(await asA.deleteTask(aTask.id)).toBe(false);
+  });
+});
+
+describe("task deadlines on the dashboard", () => {
+  const minutes = { priority: 4, difficulty: 3, estimatedMinutes: 90 };
+
+  it("shows today's Vietnam deadline and filters the overdue one", async () => {
+    vi.useFakeTimers();
+    try {
+      // 01:00 Vietnam on 2026-11-28 = 18:00Z on 2026-11-27: the audit probe.
+      vi.setSystemTime(new Date("2026-11-27T18:00:00.000Z"));
+      expect(await asA.saveTask({ title: "Hạn hôm nay", deadline: "2026-11-28", ...minutes })).toBe(true);
+      expect(await asA.saveTask({ title: "Đã trễ", deadline: "2026-11-27", ...minutes })).toBe(true);
+      const deadlines = (await asA.getDashboard()).deadlines.filter((item) => item.kind === "task");
+      expect(deadlines).toHaveLength(1);
+      expect(deadlines[0]).toMatchObject({ title: "Hạn hôm nay", daysLeft: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("getDownloadWallet", () => {
+  // The ledger CHECK binds amount to the source: 25 quiz rows = 500 XP.
+
+  it("starts a level 1 account at an explicit zero without granting", async () => {
+    const wallet = await asA.getDownloadWallet();
+    expect(wallet).toMatchObject({ balance: 0, level: 1, xp: 0, weeklyAmount: 0 });
+    expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_A)).toEqual({ n: 0 });
+    expect(db.prepare("select count(*) as n from library_downloads where user_id = ?").get(USER_A)).toEqual({ n: 0 });
+    expect(await asB.getDownloadWallet()).toMatchObject({ balance: 0, level: 1 });
+  });
+
+  it("issues owed grants once and repeats idempotently under concurrent visits", async () => {
+    seedLibraryXp(USER_A, 1000);
+    const [first, second] = await Promise.all([asA.getDownloadWallet(), asA.getDownloadWallet()]);
+    // level 3: level-up bundles 5 + 15 and this week's drip of 2
+    expect(first).toMatchObject({ balance: 22, level: 3 });
+    expect(second.balance).toBe(22);
+    expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_A)).toEqual({ n: 3 });
+  });
+
+  it("keeps two accounts' balances apart", async () => {
+    seedLibraryXp(USER_A, 500);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 6, level: 2 });
+    expect(await asB.getDownloadWallet()).toMatchObject({ balance: 0, level: 1 });
+    expect(db.prepare("select count(*) as n from download_grants where user_id = ?").get(USER_B)).toEqual({ n: 0 });
+  });
+
+  it("subtracts a recorded download spend from the displayed balance", async () => {
+    seedLibraryXp(USER_A, 500);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 6 });
+    seedSchool("school-a", "Trường A");
+    seedSubject("subject-a", "Môn A");
+    const downloader = providerFor(USER_A, "Alice", {
+      createPresignedGetUrl: async () => "presigned-stub-url",
+    });
+    const doc = await downloader.createLibraryDocument({
+      schoolId: "school-a",
+      subjectId: "subject-a",
+      title: "Tài liệu A",
+      type: "txt",
+      fileBytes: new TextEncoder().encode("nội dung tài liệu"),
+      contentType: "text/plain",
+      fileHash: `hash-${Math.random()}`,
+      rawText: "nội dung tài liệu",
+      wordCount: 60,
+    });
+    const result = await downloader.downloadLibraryDocument(doc.id);
+    expect(result.ok).toBe(true);
+    expect(await asA.getDownloadWallet()).toMatchObject({ balance: 5, level: 2 });
+  });
+});
+
+describe("grant cap under concurrent wallet reads", () => {
+  it("keeps concurrent grant passes at or below the 200 cap near the limit", async () => {
+    seedLibraryXp(USER_A, 2000); // level 5: the level-5 bundle (30) and the weekly drip (8) stay pending
+    // The audit probe: legit claims 5 + 15 + 30 plus a synthetic 120 place the
+    // balance at 170, so both concurrent passes see headroom 30 — enough for
+    // either grant alone, not for the pair (30 + 8 crosses the cap).
+    for (const [key, amount] of [["2", 5], ["3", 15], ["4", 30], ["seed-near-cap", 120]] as const) {
+      db.prepare(
+        "insert into download_grants (id, user_id, kind, period_key, amount, granted_at) values (?, ?, ?, ?, ?, ?)",
+      ).run(`grant-${key}`, USER_A, "level_up", key, amount, "2026-10-01T00:00:00Z");
+    }
+    const balanceSql =
+      "select (select coalesce(sum(amount), 0) from download_grants where user_id = ?) - (select count(*) from library_downloads where user_id = ?) as balance";
+    expect(db.prepare(balanceSql).get(USER_A, USER_A)).toEqual({ balance: 170 });
+
+    const [a, b] = await Promise.all([asA.getDownloadWallet(), asA.getDownloadWallet()]);
+    expect(a.balance).toBeLessThanOrEqual(DOWNLOAD_CREDITS_CAP);
+    expect(b.balance).toBeLessThanOrEqual(DOWNLOAD_CREDITS_CAP);
+    // A later sequential read converges on the same balance instead of climbing.
+    const again = await asA.getDownloadWallet();
+    expect(again.balance).toBeLessThanOrEqual(DOWNLOAD_CREDITS_CAP);
+    expect(again.balance).toBe(a.balance);
   });
 });

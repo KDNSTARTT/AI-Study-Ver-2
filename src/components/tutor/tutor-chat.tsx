@@ -32,6 +32,7 @@ const ERROR_KEY: Record<TutorActionError, string> = {
   rateLimited: "errorRateLimited",
   aiFailed: "errorAi",
   unknown: "errorUnknown",
+  readOnly: "readOnly",
 };
 
 const SUGGESTION_KEYS = ["suggest1", "suggest2", "suggest3"] as const;
@@ -77,8 +78,12 @@ export default function TutorChat({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const conversation = conversations.active.find(({ id }) => id === activeId)
+    ?? conversations.archived.find(({ id }) => id === activeId);
+  const readOnly = Boolean(conversation && (conversation.readOnly || !conversation.courseId));
+  const canSend = !readOnly && courses.some(({ id }) => id === courseId);
 
-  if (courses.length === 0) {
+  if (courses.length === 0 && conversations.active.length === 0 && conversations.archived.length === 0) {
     return (
       <div className="card text-muted flex items-center justify-center px-6 py-16 text-center text-[13.5px] font-semibold">
         {t("emptyCourses")}
@@ -91,8 +96,7 @@ export default function TutorChat({
     setError(null);
     setActionError(false);
     setActiveId(conversation.id);
-    setHistory(conversation.messages.map(({ role, content }) => ({ role, content })));
-    // a conversation whose course was deleted keeps the current picker value
+    setHistory(conversation.messages);
     if (conversation.courseId) setCourseId(conversation.courseId);
   }
 
@@ -107,7 +111,7 @@ export default function TutorChat({
 
   async function send(question: string) {
     const message = question.trim();
-    if (!message || sending || !courseId) return;
+    if (!message || sending || !canSend) return;
     setError(null);
     setDraft("");
     const nextHistory: TutorTurn[] = [...history, { role: "user", content: message }];
@@ -118,16 +122,19 @@ export default function TutorChat({
         courseId,
         message,
         conversationId: activeId ?? undefined,
-        history: nextHistory.slice(0, -1),
       });
       if (result.ok) {
-        setHistory([...nextHistory, { role: "assistant", content: result.reply }]);
+        setHistory([...nextHistory, {
+          role: "assistant", content: result.reply, sources: result.sources, noEvidence: result.noEvidence,
+        }]);
         // null means the history write failed; the reply still stands and the
         // next send retries as a new conversation
         if (result.conversationId) setActiveId(result.conversationId);
         router.refresh();
       } else {
+        setHistory(nextHistory.slice(0, -1));
         setError(result.error);
+        if (result.error === "readOnly") router.refresh();
       }
     } catch {
       setError("aiFailed");
@@ -303,7 +310,7 @@ export default function TutorChat({
                         type="button"
                         aria-label={t("rename")}
                         title={t("rename")}
-                        disabled={busy || sending}
+                        disabled={busy || sending || conversation.readOnly}
                         onClick={() => {
                           setRenamingId(conversation.id);
                           setRenameDraft(conversation.title);
@@ -316,7 +323,7 @@ export default function TutorChat({
                         type="button"
                         aria-label={t(conversation.archivedAt ? "unarchive" : "archive")}
                         title={t(conversation.archivedAt ? "unarchive" : "archive")}
-                        disabled={busy || sending}
+                        disabled={busy || sending || conversation.readOnly}
                         onClick={() => void toggleArchive(conversation)}
                         className={ICON_BUTTON_CLASS}
                       >
@@ -330,7 +337,7 @@ export default function TutorChat({
                         type="button"
                         aria-label={t("delete")}
                         title={t("delete")}
-                        disabled={busy || sending}
+                        disabled={busy || sending || conversation.readOnly}
                         onClick={() => setDeleteTarget(conversation)}
                         className={DELETE_BUTTON_CLASS}
                       >
@@ -353,8 +360,10 @@ export default function TutorChat({
           <select
             id="tutor-course"
             value={courseId}
+            disabled={readOnly || sending || courses.length === 0}
             onChange={(event) => {
               setCourseId(event.target.value);
+              setActiveId(null);
               setHistory([]);
               setError(null);
             }}
@@ -373,7 +382,7 @@ export default function TutorChat({
           aria-live="polite"
           className="border-border flex max-h-[480px] min-h-[280px] flex-col gap-2.5 overflow-y-auto rounded-[var(--r-card)] border p-3"
         >
-          {history.length === 0 && (
+          {history.length === 0 && canSend && (
             <div className="flex flex-col items-center gap-2.5 py-8 text-center">
               <span className="bg-primary-soft text-primary flex size-12 items-center justify-center rounded-full">
                 <Sparkle size={22} weight="fill" aria-hidden />
@@ -401,7 +410,20 @@ export default function TutorChat({
                   : "bg-surface-2 text-ink-2 self-start"
               }`}
             >
-              {turn.content}
+              {turn.noEvidence && <p className="text-muted mb-2 font-semibold">{t("noEvidence")}</p>}
+              <p>{turn.content}</p>
+              {!!turn.sources?.length && (
+                <div className="border-border mt-2 border-t pt-2 text-[12.5px] whitespace-normal">
+                  <p className="text-muted font-bold">{t("sources")}</p>
+                  <ol className="list-decimal pl-5">
+                    {turn.sources.map(({ materialId, materialName, page }) => (
+                      <li key={`${materialId}:${page}`} className="wrap-anywhere">
+                        {materialName}{page !== null && ` (${t("sourcePage", { page })})`}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
             </div>
           ))}
           {sending && (
@@ -417,7 +439,9 @@ export default function TutorChat({
           </p>
         )}
 
-        <form
+        {readOnly && <p className="text-muted text-[13px] font-semibold">{t("readOnly")}</p>}
+        {!readOnly && !canSend && <p className="text-muted text-[13px] font-semibold">{t("emptyCourses")}</p>}
+        {canSend && <form
           className="flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
@@ -441,7 +465,7 @@ export default function TutorChat({
             <PaperPlaneRight size={16} aria-hidden />
             {t("send")}
           </button>
-        </form>
+        </form>}
       </section>
 
       <Dialog

@@ -186,7 +186,7 @@ describe("mock library parity", () => {
     const docx = await mockDataProvider.getLibraryDocument("lib-demo-2");
     expect(docx.previewHtml).toContain("BST");
     const pdf = await mockDataProvider.getLibraryDocument("lib-demo-3");
-    expect(pdf.previewUrl).toBeUndefined(); // mock has no R2 to presign
+    expect(pdf.pdfPageCount).toBeUndefined(); // mock has no rendered images
 
     await expect(mockDataProvider.getLibraryDocument("lib-404")).rejects.toThrow(
       /Library document not found/,

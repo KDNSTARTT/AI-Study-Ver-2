@@ -13,6 +13,10 @@ export const OTP_TTL_MS = 10 * 60 * 1000;
 export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_LENGTH = 6;
 
+export function generateOtpCode(): string {
+  return String(randomInt(0, 10 ** OTP_LENGTH)).padStart(OTP_LENGTH, "0");
+}
+
 export interface EmailOtpRecord {
   id: string;
   userId: string;
@@ -29,7 +33,8 @@ export interface EmailOtpStore {
   /** A new send replaces the old row. */
   deleteAllForUser(userId: string): Promise<void>;
   deleteExpired(nowIso: string): Promise<void>;
-  setAttempts(id: string, attempts: number): Promise<void>;
+  recordFailure(id: string, now: string, maximum: number): Promise<number | null>;
+  consume(id: string, now: string, maximum: number): Promise<boolean>;
 }
 
 export interface CreateOtpOptions {
@@ -49,7 +54,7 @@ export async function createOtp(
   await store.deleteExpired(now.toISOString());
   await store.deleteAllForUser(userId);
 
-  const code = options?.code ?? String(randomInt(0, 10 ** OTP_LENGTH)).padStart(OTP_LENGTH, "0");
+  const code = options?.code ?? generateOtpCode();
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
   await store.insert({
@@ -83,16 +88,18 @@ export async function verifyOtp(
   }
 
   if (record.codeHash !== hashToken(code)) {
-    const attempts = record.attempts + 1;
+    const attempts = await store.recordFailure(record.id, now, OTP_MAX_ATTEMPTS);
+    if (attempts === null) return { ok: false, reason: "missing" };
     if (attempts >= OTP_MAX_ATTEMPTS) {
       await store.deleteById(record.id);
       return { ok: false, reason: "locked" };
     }
-    await store.setAttempts(record.id, attempts);
     return { ok: false, reason: "invalid" };
   }
 
   // Single-use: the row dies on success (a reused code answers "missing").
-  await store.deleteById(record.id);
+  if (!(await store.consume(record.id, now, OTP_MAX_ATTEMPTS))) {
+    return { ok: false, reason: "missing" };
+  }
   return { ok: true, userId: record.userId };
 }

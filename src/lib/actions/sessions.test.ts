@@ -57,6 +57,12 @@ describe("recordStudySessionAction", () => {
     expect(awardXp).not.toHaveBeenCalled();
   });
 
+  it.each(["quiz", "flashcards"])("rejects %s from the client-timed study action", async (kind) => {
+    expect(await recordStudySessionAction(kind, 90_000)).toEqual({ ok: false });
+    expect(recordStudySession).not.toHaveBeenCalled();
+    expect(awardXp).not.toHaveBeenCalled();
+  });
+
   it("rejects a non-positive or non-numeric duration without writing or awarding", async () => {
     expect(await recordStudySessionAction("review", 0)).toEqual({ ok: false });
     expect(await recordStudySessionAction("review", -1)).toEqual({ ok: false });

@@ -1,14 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   downloadLibraryDocumentAction,
+  loadMoreLibraryDocumentsAction,
   reportLibraryDocumentAction,
   uploadLibraryDocumentAction,
 } from "./library";
 
-const { downloadLibraryDocument, reportLibraryDocument, findLibraryDocumentByHash, createLibraryDocument, chatJSON } =
+const { downloadLibraryDocument, getLibraryDocuments, reportLibraryDocument, findLibraryDocumentByHash, createLibraryDocument, chatJSON } =
   vi.hoisted(() => ({
     downloadLibraryDocument: vi.fn(),
+    getLibraryDocuments: vi.fn(),
     reportLibraryDocument: vi.fn(async () => {}),
     findLibraryDocumentByHash: vi.fn(async (): Promise<{ id: string } | null> => null),
     createLibraryDocument: vi.fn(),
@@ -23,19 +25,42 @@ const { extractMaterialText, convertDocxToHtml } = vi.hoisted(() => ({
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 vi.mock("@/lib/data-provider", () => ({
-  getDataProvider: () => ({ downloadLibraryDocument, reportLibraryDocument, findLibraryDocumentByHash, createLibraryDocument }),
+  getDataProvider: () => ({ downloadLibraryDocument, getLibraryDocuments, reportLibraryDocument, findLibraryDocumentByHash, createLibraryDocument }),
 }));
 
-vi.mock("@/lib/extract", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  extractMaterialText,
-  convertDocxToHtml,
+vi.mock("@/lib/upload-parser", () => ({
+  extractUploadText: extractMaterialText,
+  convertUploadDocxToHtml: convertDocxToHtml,
 }));
 
 vi.mock("@/lib/ai/chat", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   chatJSON,
 }));
+
+const { afterCallbacks, signalLibraryPreviewRun } = vi.hoisted(() => ({
+  afterCallbacks: [] as Array<() => void>,
+  signalLibraryPreviewRun: vi.fn(),
+}));
+
+vi.mock("next/server", () => ({
+  after: vi.fn((callback: () => void) => {
+    afterCallbacks.push(callback);
+  }),
+}));
+
+vi.mock("@/lib/cloudflare/library-preview-scheduler", () => ({ signalLibraryPreviewRun }));
+
+it("loads a bounded continuation with both filters and rejects invalid cursors", async () => {
+  getLibraryDocuments.mockClear().mockResolvedValue([]);
+  const cursor = { id: "doc-11", createdAt: "2026-11-27T10:00:00Z" };
+  await expect(loadMoreLibraryDocumentsAction("school", "subject", { ...cursor, createdAt: "invalid" })).resolves.toBeNull();
+  expect(getLibraryDocuments).not.toHaveBeenCalled();
+  await expect(loadMoreLibraryDocumentsAction("school", "subject", cursor)).resolves.toEqual({
+    documents: [], nextCursor: null,
+  });
+  expect(getLibraryDocuments).toHaveBeenCalledWith({ schoolId: "school", subjectId: "subject" }, { limit: 13, cursor });
+});
 
 describe("downloadLibraryDocumentAction", () => {
   beforeEach(() => {
@@ -288,3 +313,56 @@ describe("uploadLibraryDocumentAction — AI review layer", () => {
     );
   });
 });
+
+describe("uploadLibraryDocumentAction — preview render signal", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("NODE_ENV", "development");
+    afterCallbacks.length = 0;
+    extractMaterialText.mockResolvedValue(GOOD_EXTRACTION);
+    chatJSON.mockResolvedValue(ACCEPT_REVIEW);
+    createLibraryDocument.mockResolvedValue({ id: "doc-new", xpAwarded: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("signals the background renderer right after a PDF publication commits", async () => {
+    const result = await uploadLibraryDocumentAction(
+      uploadForm({ file: new File(["%PDF-1.4"], "tai-lieu.pdf", { type: "application/pdf" }) }),
+    );
+
+    expect(result).toMatchObject({ ok: true, id: "doc-new" });
+    expect(afterCallbacks).toHaveLength(1);
+    // The response returns first; the signal runs after() it.
+    afterCallbacks[0]();
+    expect(signalLibraryPreviewRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not signal for a text document", async () => {
+    await uploadLibraryDocumentAction(uploadForm());
+
+    expect(afterCallbacks).toHaveLength(0);
+    expect(signalLibraryPreviewRun).not.toHaveBeenCalled();
+  });
+
+  it("publishes a PDF without scheduling a local render in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const result = await uploadLibraryDocumentAction(
+      uploadForm({ file: new File(["%PDF-1.4"], "tai-lieu.pdf", { type: "application/pdf" }) }),
+    );
+
+    expect(result).toMatchObject({ ok: true, id: "doc-new" });
+    expect(afterCallbacks).toHaveLength(0);
+  });
+});
+  it("stops before extraction and review when the authorized lookup fails", async () => {
+    findLibraryDocumentByHash.mockRejectedValueOnce(new Error("Lookup failed"));
+    await expect(uploadLibraryDocumentAction(uploadForm())).resolves.toEqual({
+      ok: false,
+      error: "unknown",
+    });
+    expect(extractMaterialText).not.toHaveBeenCalled();
+    expect(chatJSON).not.toHaveBeenCalled();
+  });

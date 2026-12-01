@@ -28,25 +28,29 @@ export const lessonSectionSchema = z.object({
   keyPoints: z.array(z.string().min(1).max(400)).min(1).max(12),
 });
 
+export const lessonSectionsSchema = z.array(lessonSectionSchema).min(1).max(12);
+
 export const lessonSchema = z.object({
   title: z.string().min(1).max(300),
   summary: z.string().min(1).max(4_000),
   estimatedMinutes: z.number().int().positive().max(600),
-  sections: z.array(lessonSectionSchema).min(1).max(12),
+  sections: lessonSectionsSchema,
 });
 
 export type LessonResult = z.infer<typeof lessonSchema>;
 
 // ---------- flashcards (flashcards rows) ----------
 
+export const flashcardSchema = z.object({
+  front: z.string().min(1).max(1_000),
+  back: z.string().min(1).max(2_000),
+  topic: z.string().max(200).default(""),
+});
+
 export const flashcardsSchema = z.object({
   cards: z
     .array(
-      z.object({
-        front: z.string().min(1).max(1_000),
-        back: z.string().min(1).max(2_000),
-        topic: z.string().max(200).default(""),
-      }),
+      flashcardSchema,
     )
     .min(1)
     .max(40),

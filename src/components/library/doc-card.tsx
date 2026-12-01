@@ -3,6 +3,7 @@ import { useTranslations } from "next-intl";
 import { DownloadSimple, FileDoc, FilePdf, FileText } from "@phosphor-icons/react/dist/ssr";
 
 import type { LibraryDocumentCard } from "@/lib/types";
+import { libraryHref } from "@/lib/library-browse";
 
 const TYPE_ICON = {
   pdf: FilePdf,
@@ -16,13 +17,13 @@ const TYPE_LABEL_KEY = {
   txt: "docTypeTxt",
 } as const;
 
-export default function DocCard({ doc }: { doc: LibraryDocumentCard }) {
+export default function DocCard({ doc, subjectId }: { doc: LibraryDocumentCard; subjectId?: string }) {
   const t = useTranslations("library");
   const Icon = TYPE_ICON[doc.type];
 
   return (
     <Link
-      href={`/library/${doc.id}`}
+      href={libraryHref(doc.schoolId, subjectId, doc.id)}
       className="card group focus-visible:ring-primary-soft flex cursor-pointer flex-col gap-3 transition-transform duration-200 hover:-translate-y-[2px] active:translate-y-0 focus-visible:outline-none focus-visible:ring-[3.5px]"
     >
       <div className="flex items-start justify-between gap-2">

@@ -11,7 +11,7 @@ import {
   MAX_MATERIAL_BYTES,
   MAX_PDF_PAGES,
   MAX_PARSE_MS,
-} from "./constants";
+} from "./constants.ts";
 
 export { MAX_MATERIAL_BYTES };
 
@@ -21,6 +21,7 @@ export interface ExtractedText {
   text: string;
   pages: number;
   wordCount: number;
+  pdfPageStarts?: number[];
 }
 
 /** Rejects a parse that overruns its budget. The underlying pdf.js work keeps
@@ -89,13 +90,22 @@ export async function extractMaterialText(
         throw new Error(`PDF has ${pdf.numPages} pages, over the ${MAX_PDF_PAGES}-page cap`);
       }
       const { text, totalPages } = await withTimeout(
-        extractPdfText(pdf, { mergePages: true }),
+        extractPdfText(pdf, { mergePages: false }),
         MAX_PARSE_MS,
         `PDF text extraction exceeded the ${MAX_PARSE_MS}ms budget`,
       );
-      const merged = text.trim();
-      if (!merged) throw new Error("PDF contains no extractable text");
-      return withCap({ text: merged, pages: totalPages, wordCount: countWords(merged) });
+      const pageTexts = text.map((page) =>
+        page.replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim(),
+      );
+      const merged = pageTexts.join("\n\n");
+      if (!merged.trim()) throw new Error("PDF contains no extractable text");
+      let offset = 0;
+      const pdfPageStarts = pageTexts.map((page) => {
+        const start = offset;
+        offset += page.length + 2;
+        return start;
+      });
+      return withCap({ text: merged, pages: totalPages, wordCount: countWords(merged), pdfPageStarts });
     }
     case "docx": {
       // Same parse budget as the PDF stages (audit run 1: a zip-amplified

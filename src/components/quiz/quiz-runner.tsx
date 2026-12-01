@@ -17,7 +17,7 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
   );
   const [results, setResults] = useState<QuizResultItem[] | null>(null);
   const [submitting, startSubmitting] = useTransition();
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<"quizChanged" | "submitFailed" | null>(null);
   // real elapsed time for the study-session record; a retake starts its own run
   const [startedAt, setStartedAt] = useState(() => Date.now());
 
@@ -36,9 +36,9 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
     startSubmitting(async () => {
       // the action scores server-side, records the append-only attempt and
       // returns it; the summary renders from that recorded attempt
-      const result = await submitQuizAttemptAction(quiz.id, answers, Date.now() - startedAt);
+      const result = await submitQuizAttemptAction(quiz.id, quiz.version, answers, Date.now() - startedAt);
       if (!result.ok) {
-        setSubmitError(t("submitFailed"));
+        setSubmitError(result.error === "quizChanged" ? "quizChanged" : "submitFailed");
         return;
       }
       setResults(
@@ -84,7 +84,7 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
       {question && <QuestionCard question={question} value={answers[index]} onChange={setAnswer} />}
 
       {submitError && (
-        <div className="text-red text-[12.5px] font-bold">{submitError}</div>
+        <p role="alert" className="text-red text-[12.5px] font-bold">{t(submitError)}</p>
       )}
 
       <div className="flex items-center justify-between gap-2">
@@ -96,14 +96,20 @@ export default function QuizRunner({ quiz }: { quiz: Quiz }) {
         >
           {t("prev")}
         </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!answered || submitting}
-          onClick={() => (isLast ? submit() : setIndex((i) => Math.min(total - 1, i + 1)))}
-        >
-          {isLast ? (submitting ? t("submitting") : t("submit")) : t("next")}
-        </button>
+        {submitError === "quizChanged" ? (
+          <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
+            {t("reloadQuiz")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!answered || submitting}
+            onClick={() => (isLast ? submit() : setIndex((i) => Math.min(total - 1, i + 1)))}
+          >
+            {isLast ? (submitting ? t("submitting") : t("submit")) : t("next")}
+          </button>
+        )}
       </div>
     </section>
   );

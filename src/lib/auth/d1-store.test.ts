@@ -32,6 +32,58 @@ async function seedUser(
 }
 
 describe("createD1AuthStore", () => {
+  it("links a pending account without preserving its pending password or OTP", async () => {
+    const { store } = storeWithDb();
+    const user = await seedUser(store);
+    const now = new Date().toISOString();
+    await store.otp.insert({ id: "pending", userId: user.id, codeHash: "hash", attempts: 0, createdAt: now, expiresAt: now });
+    await store.linkVerifiedIdentity({
+      id: "identity", userId: user.id, provider: "google", providerSub: "subject", createdAt: now,
+    }, "oauth:replacement");
+    expect(await store.findUserById(user.id)).toMatchObject({ password_hash: "oauth:replacement", email_verified: 1 });
+    expect(await store.otp.findCurrent(user.id)).toBeNull();
+    expect(await store.identities.findByProviderSub("google", "subject")).toMatchObject({ userId: user.id });
+  });
+
+  it("updates a password with a live reset token and clears its old sessions", async () => {
+    const { store } = storeWithDb();
+    const user = await seedUser(store);
+    const session = await createSession(store, user.id);
+    const now = new Date().toISOString();
+    await store.resetTokens.insert({
+      id: "reset", userId: user.id, tokenHash: "proof", createdAt: now,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const results = await Promise.all([
+      store.applyPasswordReset(user.id, "proof", user.password_hash, "replacement", now),
+      store.applyPasswordReset(user.id, "proof", user.password_hash, "other-replacement", now),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.resetTokens.findByTokenHash("proof")).toBeNull();
+    expect(await store.findByTokenHash(hashToken(session.token))).toBeNull();
+    expect(await store.findUserById(user.id)).toMatchObject({
+      password_hash: results[0] ? "replacement" : "other-replacement",
+      email_verified: 1,
+    });
+  });
+
+  it("counts parallel OTP failures and allows just one consumer of a live OTP", async () => {
+    const { store } = storeWithDb();
+    const user = await seedUser(store);
+    const now = new Date().toISOString();
+    await store.otp.insert({
+      id: "otp", userId: user.id, codeHash: "code", attempts: 0, createdAt: now,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const failures = await Promise.all([
+      store.otp.recordFailure("otp", now, 5), store.otp.recordFailure("otp", now, 5),
+    ]);
+    expect(new Set(failures)).toEqual(new Set([1, 2]));
+    const consumed = await Promise.all([
+      store.otp.consume("otp", now, 5), store.otp.consume("otp", now, 5),
+    ]);
+    expect(consumed.filter(Boolean)).toHaveLength(1);
+  });
   it("creates and finds a user by normalized email", async () => {
     const { store } = storeWithDb();
     const created = await store.createUser({
@@ -200,8 +252,8 @@ describe("createD1AuthStore", () => {
     ).toThrowError(/UNIQUE constraint failed/);
 
     expect(await store.otp.findCurrent(user.id)).toMatchObject({ id: "otp1", attempts: 0 });
-    await store.otp.setAttempts("otp1", 3);
-    expect(await store.otp.findCurrent(user.id)).toMatchObject({ attempts: 3 });
+    expect(await store.otp.recordFailure("otp1", "2000-01-01T00:00:00.000Z", 5)).toBe(1);
+    expect(await store.otp.findCurrent(user.id)).toMatchObject({ attempts: 1 });
 
     await store.otp.deleteExpired("2026-10-31T00:10:00Z");
     expect(await store.otp.findCurrent(user.id)).toBeNull();

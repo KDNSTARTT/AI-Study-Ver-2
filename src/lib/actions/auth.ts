@@ -6,8 +6,9 @@ import { redirect } from "next/navigation";
 import { normalizeEmail } from "@/lib/auth/email";
 import { createAuthLimiter } from "@/lib/auth/limiter";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { passwordChangeStore } from "@/lib/auth/password-change";
 import { createOtp, verifyOtp } from "@/lib/auth/otp";
-import { consumeResetToken, createResetToken } from "@/lib/auth/reset-token";
+import { createResetToken } from "@/lib/auth/reset-token";
 import {
   createSession,
   hashToken,
@@ -68,6 +69,7 @@ export interface PasswordActionResult {
 const authLimiter = createAuthLimiter();
 const otpSendLimiter = createAuthLimiter();
 const resetSendLimiter = createAuthLimiter();
+const passwordChangeSendLimiter = createAuthLimiter();
 
 // d1Env() is null only in a dev setup without the D1 vars (mock mode), where
 // no auth store exists to check against; in production it throws instead of
@@ -165,7 +167,14 @@ export async function signInAction(email: string, password: string): Promise<Sig
     return { ok: false, error: "unverified" };
   }
 
-  const created = await createSession(store, user.id);
+  let issued = false;
+  const created = await createSession({
+    ...store,
+    async insert(record) {
+      issued = await store.insertIfPasswordCurrent(record, user.password_hash);
+    },
+  }, user.id);
+  if (!issued) return { ok: false, error: "invalid_credentials" };
   await setSessionCookie(created.token);
   return { ok: true };
 }
@@ -210,7 +219,7 @@ export async function verifyOtpAction(email: string, code: string): Promise<OtpR
 
   const store = createD1AuthStore(client);
   const user = await store.findUserByEmail(normalized);
-  if (!user) return { ok: false, error: "otp_invalid" };
+  if (!user || user.email_verified !== 0) return { ok: false, error: "otp_invalid" };
 
   const result = await verifyOtp(store.otp, user.id, code.trim());
   if (!result.ok) {
@@ -237,7 +246,7 @@ export async function resendOtpAction(email: string): Promise<OtpResult> {
   const store = createD1AuthStore(client);
   const user = await store.findUserByEmail(normalized);
   // Anti-enumeration: the answer is ok whether or not the account exists.
-  if (user) {
+  if (user?.email_verified === 0) {
     const { code } = await createOtp(store.otp, user.id);
     const sent = await sendEmail({ to: normalized, ...buildOtpEmail({ code }) });
     if (!sent) return { ok: false, error: "email_failed" };
@@ -282,47 +291,57 @@ export async function resetPasswordAction(token: string, newPassword: string): P
   const store = createD1AuthStore(client);
   // Differ-check against the stored scrypt hash BEFORE burning the
   // single-use token, so a typo costs a retry, not a new email.
-  const record = await store.resetTokens.findByTokenHash(hashToken(token));
-  if (!record) return { ok: false, error: "reset_invalid" };
+  const tokenHash = hashToken(token);
+  const record = await store.resetTokens.findByTokenHash(tokenHash);
+  if (!record || record.expiresAt <= new Date().toISOString()) return { ok: false, error: "reset_invalid" };
   const user = await store.findUserById(record.userId);
   if (!user) return { ok: false, error: "reset_invalid" };
   if (await verifyPassword(newPassword, user.password_hash)) {
     return { ok: false, error: "same_password" };
   }
 
-  // Single-use: consumes the row, kills the user's other pending tokens and
-  // revokes ALL of the user's sessions (the reset core's contract).
-  const consumed = await consumeResetToken({ resetTokens: store.resetTokens, sessions: store }, token);
-  if (!consumed) return { ok: false, error: "reset_invalid" };
-
-  await store.updatePasswordHash(user.id, await hashPassword(newPassword));
-  // Email ownership was just proven through the link; this is also how a
-  // Google-only account (phase 9b) sets its first password.
-  await store.setEmailVerified(user.id, 1);
-  const created = await createSession(store, user.id);
+  const newHash = await hashPassword(newPassword);
+  if (!(await store.applyPasswordReset(user.id, tokenHash, user.password_hash, newHash, new Date().toISOString()))) {
+    return { ok: false, error: "reset_invalid" };
+  }
+  let issued = false;
+  const created = await createSession({
+    ...store,
+    async insert(record) {
+      issued = await store.insertIfPasswordCurrent(record, newHash);
+    },
+  }, user.id);
+  if (!issued) return { ok: false, error: "reset_invalid" };
   await setSessionCookie(created.token);
   return { ok: true };
 }
 
-export async function changePasswordAction(
-  currentPassword: string,
-  newPassword: string,
-): Promise<PasswordActionResult> {
+async function passwordChangeContext() {
   const client = authClient();
-  if (!client) return { ok: false, error: "generic" };
-  if (newPassword.length < 6) return { ok: false, error: "generic" };
+  if (!client) return null;
 
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
   const store = createD1AuthStore(client);
-  const session = token ? await store.findByTokenHash(hashToken(token)) : null;
-  if (!session || session.expiresAt <= new Date().toISOString()) {
-    return { ok: false, error: "generic" };
-  }
+  const session = await store.findByTokenHash(hashToken(token));
+  if (!session || session.expiresAt <= new Date().toISOString()) return null;
 
   const user = await store.findUserById(session.userId);
-  if (!user) return { ok: false, error: "generic" };
+  return user ? { user, pending: passwordChangeStore(client, session, token) } : null;
+}
 
+export async function requestPasswordChangeAction(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ ok: true; requestId: string } | { ok: false; error: AuthError }> {
+  if (typeof currentPassword !== "string" || typeof newPassword !== "string" || newPassword.length < 6) {
+    return { ok: false, error: "generic" };
+  }
+  const context = await passwordChangeContext();
+  if (!context) return { ok: false, error: "generic" };
+  const { user, pending } = context;
+  if (!passwordChangeSendLimiter.check(user.email).allowed) return { ok: false, error: "rate_limited" };
   if (!(await verifyPassword(currentPassword, user.password_hash))) {
     return { ok: false, error: "wrong_current_password" };
   }
@@ -330,9 +349,35 @@ export async function changePasswordAction(
     return { ok: false, error: "same_password" };
   }
 
-  await store.updatePasswordHash(user.id, await hashPassword(newPassword));
-  // Sessions stay: only the reset contract revokes (the user keeps working).
-  return { ok: true };
+  const request = await pending.start(user.password_hash, await hashPassword(newPassword));
+  if (!request) return { ok: false, error: "generic" };
+  const sent = await sendEmail({ to: user.email, ...buildOtpEmail({ code: request.code, purpose: "password-change" }) });
+  return sent ? { ok: true, requestId: request.requestId } : { ok: false, error: "email_failed" };
+}
+
+export async function resendPasswordChangeOtpAction(requestId: string): Promise<PasswordActionResult> {
+  if (typeof requestId !== "string" || !requestId) return { ok: false, error: "otp_invalid" };
+  const context = await passwordChangeContext();
+  if (!context) return { ok: false, error: "generic" };
+  const { user, pending } = context;
+  if (!passwordChangeSendLimiter.check(user.email).allowed) return { ok: false, error: "rate_limited" };
+  const result = await pending.resend(requestId, (code) =>
+    sendEmail({ to: user.email, ...buildOtpEmail({ code, purpose: "password-change" }) }),
+  );
+  if (result === "sent") return { ok: true };
+  return { ok: false, error: result === "email_failed" ? "email_failed" : "otp_invalid" };
+}
+
+export async function changePasswordAction(requestId: string, code?: string): Promise<PasswordActionResult> {
+  if (typeof requestId !== "string" || !requestId || typeof code !== "string" || !/^\d{6}$/.test(code.trim())) {
+    return { ok: false, error: "otp_invalid" };
+  }
+  const context = await passwordChangeContext();
+  if (!context) return { ok: false, error: "generic" };
+  const result = await context.pending.confirm(requestId, code.trim());
+  if (result === "confirmed") return { ok: true };
+  if (result === "expired") return { ok: false, error: "otp_expired" };
+  return { ok: false, error: result === "locked" ? "otp_locked" : "otp_invalid" };
 }
 
 export async function signOutAction(): Promise<void> {

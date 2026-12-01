@@ -1,21 +1,11 @@
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
-import { Books, CalendarBlank, FlagBanner } from "@phosphor-icons/react/dist/ssr";
+import { Books, FlagBanner } from "@phosphor-icons/react/dist/ssr";
 
 import { COURSE_SOFT_CLASS } from "@/lib/course-color";
-import { daysUntil } from "@/lib/dates";
 import type { Course } from "@/lib/types";
+import CourseSchedule from "./course-schedule";
 
-export default function CourseCard({ course }: { course: Course }) {
-  const t = useTranslations("courses");
-  const locale = useLocale();
-  const daysLeft = daysUntil(course.examDate);
-  const examSoon = daysLeft <= 7;
-
-  const examDate = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(
-    new Date(course.examDate),
-  );
-
+export default function CourseCard({ course, renderedAt }: { course: Course; renderedAt: number }) {
   return (
     <Link
       href={`/courses/${course.id}`}
@@ -46,19 +36,7 @@ export default function CourseCard({ course }: { course: Course }) {
         )}
       </div>
 
-      <div className="border-border mt-auto flex items-center justify-between gap-2 border-t border-dashed pt-3">
-        <span className="text-ink-2 inline-flex items-center gap-1.5 text-[12.5px] font-bold">
-          <CalendarBlank size={14} aria-hidden />
-          {examDate}
-        </span>
-        <span
-          className={`font-display rounded-full px-2.5 py-0.5 text-[12px] font-bold ${
-            examSoon ? "bg-red-soft text-red" : "bg-surface-2 text-muted"
-          }`}
-        >
-          {t("daysLeft", { count: daysLeft })}
-        </span>
-      </div>
+      <CourseSchedule milestones={course.milestones} renderedAt={renderedAt} />
     </Link>
   );
 }

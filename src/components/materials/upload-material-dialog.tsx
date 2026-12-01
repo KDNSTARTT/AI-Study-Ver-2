@@ -72,13 +72,10 @@ export default function UploadMaterialDialog({
       if (!res.ok) {
         setError(
           t(
-            res.error === "fileTooLarge"
-              ? "fileTooLarge"
-              : res.error === "unsupportedFile"
-                ? "unsupportedFile"
-                : res.error === "parseFail"
-                  ? "parseFail"
-                  : "failed",
+            res.error === "fileTooLarge" || res.error === "unsupportedFile" || res.error === "parseFail"
+              || res.error === "storageLimit" || res.error === "storageReconciling"
+              ? res.error
+              : "failed",
           ),
         );
         return;

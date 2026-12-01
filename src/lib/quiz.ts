@@ -6,8 +6,9 @@ export function isAnswerCorrect(question: QuizQuestion, given: string | null): b
   if (given === null || given.trim() === "") return false;
   if (question.type === "mcq") return question.answerIndex === Number(given);
   if (question.type === "true_false") return String(question.answer) === given;
-  const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(",", ".");
-  return question.acceptedAnswers.some((a) => normalize(a) === normalize(given));
+  const normalize = (s: string) => s.trim().toLowerCase().normalize("NFC").replace(/\s+/g, " ").replace(",", ".");
+  const answer = normalize(given);
+  return question.acceptedAnswers.some((accepted) => normalize(accepted) === answer);
 }
 
 /**

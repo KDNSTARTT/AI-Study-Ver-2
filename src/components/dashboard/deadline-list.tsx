@@ -3,6 +3,7 @@ import { getTranslations } from "next-intl/server";
 import { ArrowRight } from "@phosphor-icons/react/dist/ssr";
 
 import SectionCard from "@/components/ui/section-card";
+import { DASHBOARD_DEADLINE_WINDOW_DAYS } from "@/lib/milestones";
 import type { DeadlineItem } from "@/lib/types";
 
 function urgencyClass(daysLeft: number): string {
@@ -20,13 +21,14 @@ export default async function DeadlineList({
 }) {
   const t = await getTranslations("dashboard");
   const tCommon = await getTranslations("common");
+  const tCourses = await getTranslations("courses");
 
   return (
     <SectionCard
       title={t("deadlinesTitle")}
       action={
         <span className="bg-surface-2 text-muted rounded-full px-2.5 py-1 text-[11.5px] font-extrabold">
-          {t("deadlineWindow", { count: 7 })}
+          {t("deadlineWindow", { count: DASHBOARD_DEADLINE_WINDOW_DAYS })}
         </span>
       }
       className={className}
@@ -39,7 +41,7 @@ export default async function DeadlineList({
           >
             <div className="min-w-0">
               <div className="text-ink truncate text-[14px] font-extrabold">
-                {d.kind === "exam"
+                {d.kind === "exam" && d.defaultMilestone
                   ? t("examDeadlineTitle", { code: d.courseCode ?? d.title })
                   : d.title}
               </div>
@@ -50,7 +52,9 @@ export default async function DeadlineList({
             <span
               className={`font-display text-[13px] font-bold whitespace-nowrap ${urgencyClass(d.daysLeft)}`}
             >
-              {d.daysLeft < 0 ? t("overdue") : t("daysLeft", { count: d.daysLeft })}
+              {d.kind === "exam" && d.daysLeft === 0
+                ? tCourses("milestoneToday")
+                : d.daysLeft < 0 ? t("overdue") : t("daysLeft", { count: d.daysLeft })}
             </span>
           </li>
         ))}

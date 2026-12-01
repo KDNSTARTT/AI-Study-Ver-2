@@ -74,7 +74,7 @@ describe("toCourse", () => {
       code: "MI2021",
       color: "primary",
       goal: "Đạt 8.0",
-      examDate: "2026-12-20T00:00:00.000Z",
+      milestones: [],
       description: "Chuỗi và tích phân",
     });
   });
@@ -190,6 +190,7 @@ describe("toFlashcard", () => {
 
 describe("toQuiz", () => {
   const row: QuizRow = {
+    version: 0,
     id: "q1",
     user_id: "u1",
     course_id: "c1",

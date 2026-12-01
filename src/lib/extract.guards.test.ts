@@ -40,7 +40,7 @@ describe("withTimeout", () => {
 describe("extractMaterialText guards (audit F4)", () => {
   it("rejects a pdf over the page cap before extracting text", async () => {
     mockedGetDocumentProxy.mockResolvedValue({ numPages: 301 } as never);
-    mockedExtractText.mockResolvedValue({ text: "x", totalPages: 301 } as never);
+    mockedExtractText.mockResolvedValue({ text: ["x"], totalPages: 301 } as never);
 
     await expect(extractMaterialText("pdf", new Uint8Array([1]))).rejects.toThrow(/page cap/);
     expect(mockedExtractText).not.toHaveBeenCalled();
@@ -75,11 +75,11 @@ describe("extractMaterialText guards (audit F4)", () => {
   });
 
   it("still extracts an ordinary pdf under every cap", async () => {
-    mockedGetDocumentProxy.mockResolvedValue({ numPages: 5 } as never);
-    mockedExtractText.mockResolvedValue({ text: "  nội dung bài giảng  ", totalPages: 5 } as never);
+    mockedGetDocumentProxy.mockResolvedValue({ numPages: 1 } as never);
+    mockedExtractText.mockResolvedValue({ text: ["  nội dung bài giảng  "], totalPages: 1 } as never);
 
     const result = await extractMaterialText("pdf", new Uint8Array([1]));
 
-    expect(result).toEqual({ text: "nội dung bài giảng", pages: 5, wordCount: 4 });
+    expect(result).toEqual({ text: "nội dung bài giảng", pages: 1, wordCount: 4, pdfPageStarts: [0] });
   });
 });

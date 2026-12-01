@@ -1,60 +1,69 @@
-import { Suspense } from "react";
+import { ArrowLeft } from "@phosphor-icons/react/dist/ssr";
 import { getTranslations } from "next-intl/server";
+import Link from "next/link";
 
-import DocCard from "@/components/library/doc-card";
+import LibraryDocumentList from "@/components/library/library-document-list";
 import LibraryFilters from "@/components/library/library-filters";
+import UniversityDirectory from "@/components/library/university-directory";
 import UploadLibraryDialog from "@/components/library/upload-library-dialog";
 import PageHeader from "@/components/ui/page-header";
-import { EmptyState } from "@/components/ui/state-blocks";
+import { libraryHref, loadLibraryDocumentPage, type LibraryBrowseParams } from "@/lib/library-browse";
 import { getSessionProvider } from "@/lib/session-profile";
 
 export default async function LibraryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ school?: string; subject?: string }>;
+  searchParams: Promise<LibraryBrowseParams>;
 }) {
   const params = await searchParams;
   const provider = getSessionProvider();
-  const [catalog, documents, t] = await Promise.all([
+  const [catalog, t] = await Promise.all([
     provider.getLibraryCatalog(),
-    provider.getLibraryDocuments({
-      schoolId: params.school || undefined,
-      subjectId: params.subject || undefined,
-    }),
     getTranslations("library"),
   ]);
+  const school = catalog.schools.find((entry) => entry.id === params.school);
+  const subjectId = catalog.subjects.find((entry) => entry.id === params.subject)?.id;
+  const upload = (
+    <UploadLibraryDialog
+      schools={catalog.schools}
+      subjects={catalog.subjects}
+      triggerLabel={t("uploadCta")}
+      triggerClassName="btn btn-primary"
+    />
+  );
+  if (!school) {
+    return (
+      <div>
+        <PageHeader title={t("title")} subtitle={t("subtitle")} action={upload} />
+        <UniversityDirectory schools={catalog.schools} />
+      </div>
+    );
+  }
 
+  const firstPage = await loadLibraryDocumentPage(provider, school.id, subjectId);
   return (
     <div>
+      <Link
+        href={libraryHref()}
+        className="text-muted hover:text-primary focus-visible:ring-primary-soft mb-3 inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-[var(--r-btn)] px-1 py-0.5 text-[13px] font-extrabold transition duration-150 active:translate-y-px focus-visible:outline-none focus-visible:ring-[3.5px]"
+      >
+        <ArrowLeft size={14} aria-hidden />
+        {t("backToUniversities")}
+      </Link>
       <PageHeader
-        title={t("title")}
-        subtitle={t("subtitle")}
-        count={t("count", { count: documents.length })}
-        action={
-          <UploadLibraryDialog
-            schools={catalog.schools}
-            subjects={catalog.subjects}
-            triggerLabel={t("uploadCta")}
-            triggerClassName="btn btn-primary"
-          />
-        }
+        title={school.name}
+        count={subjectId ? undefined : t("count", { count: school.documentCount })}
+        action={upload}
       />
       <div className="mb-4">
-        <Suspense fallback={null}>
-          <LibraryFilters schools={catalog.schools} subjects={catalog.subjects} />
-        </Suspense>
+        <LibraryFilters schoolId={school.id} subjectId={subjectId} subjects={catalog.subjects} />
       </div>
-      {documents.length === 0 ? (
-        <section className="card">
-          <EmptyState title={t("emptyTitle")} hint={t("emptyHint")} />
-        </section>
-      ) : (
-        <div className="grid grid-cols-1 gap-[18px] md:grid-cols-2 xl:grid-cols-3">
-          {documents.map((doc) => (
-            <DocCard key={doc.id} doc={doc} />
-          ))}
-        </div>
-      )}
+      <LibraryDocumentList
+        key={JSON.stringify([school.id, subjectId, ...firstPage.documents.map((doc) => doc.id)])}
+        schoolId={school.id}
+        subjectId={subjectId}
+        firstPage={firstPage}
+      />
     </div>
   );
 }

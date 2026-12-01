@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { normalizeCatalogSearch } from "@/lib/library-browse";
 
 /**
  * A combobox (Task 9): type and matching suggestions open right below the
@@ -73,22 +74,12 @@ export default function FilterableSelect({
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // đ (\u0111) and Đ (\u0110) fold to "d" so "Đại học" matches "dai hoc"; the
-  // escapes keep the i18n guard's no-literal-Vietnamese rule happy.
-  const normalize = (text: string) =>
-    text
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/\u0111/g, "d")
-      .replace(/\u0110/g, "D")
-      .toLowerCase();
-
-  const needle = dirty ? normalize(query) : "";
+  const needle = dirty ? normalizeCatalogSearch(query) : "";
   const selected = options.find((option) => option.value === value);
   // Not editing: the input shows the parent's value, never a local copy of it.
   const shown = dirty ? query : (selected?.label ?? "");
   const matches = needle
-    ? options.filter((option) => normalize(option.label).includes(needle))
+    ? options.filter((option) => normalizeCatalogSearch(option.label).includes(needle))
     : options;
   const suggested =
     needle && selected && !matches.includes(selected) ? [...matches, selected] : matches;

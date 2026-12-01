@@ -95,10 +95,18 @@ export default function LessonBody({ lesson }: { lesson: Lesson }) {
     // the dialog was only opened for the source the user confirmed on
     const overwrite = dialog === "overwrite";
     startGenerating(async () => {
-      const result = await generateLessonAction(lesson.materialId, { overwriteEdited: overwrite });
+      const result = await generateLessonAction(lesson.materialId, {
+        regenerateLessonId: lesson.id,
+        overwriteEdited: overwrite,
+      });
       setDialog(null);
       if (!result.ok) {
-        setGenerateError(t(result.error === "aiFailed" ? "aiFailed" : "actionFailed"));
+        if (result.error === "needsOverwriteConfirm") {
+          setGenerateError(t("overwriteConfirmTitle"));
+          router.refresh();
+        } else {
+          setGenerateError(t(result.error === "aiFailed" ? "aiFailed" : "actionFailed"));
+        }
         return;
       }
       router.refresh();

@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
@@ -9,71 +10,100 @@ import {
   trueFalseQuestionSchema,
 } from "@/lib/ai/schemas";
 import { isAnswerCorrect } from "@/lib/quiz";
+import { QUIZ_QUESTION_LIMIT } from "@/lib/constants";
 import { getDataProvider } from "@/lib/data-provider";
 import { xpEventKey } from "@/lib/gamification";
 import type { QuizAttempt } from "@/lib/types";
 
-export type UpdateQuizQuestionsActionError = "invalidQuestions" | "unknown";
+export type UpdateQuizQuestionActionError = "invalidQuestions" | "quizChanged" | "questionLimitReached" | "unknown";
 
-export type UpdateQuizQuestionsActionResult =
+export type UpdateQuizQuestionActionResult =
   | { ok: true }
-  | { ok: false; error: UpdateQuizQuestionsActionError };
+  | { ok: false; error: UpdateQuizQuestionActionError };
 
-/** Same question shapes as the AI schema, plus the id the runner keys answers by. */
-const editableQuestionSchema = z.discriminatedUnion("type", [
-  mcqQuestionSchema.extend({ id: z.string().min(1) }),
-  trueFalseQuestionSchema.extend({ id: z.string().min(1) }),
-  fillQuestionSchema.extend({ id: z.string().min(1) }),
-]);
+const prompt = z.string().trim().min(1).max(2_000);
+const answerText = z.string().trim().min(1).max(500);
+const questionSchema = z.discriminatedUnion("type", [
+  mcqQuestionSchema.extend({ prompt, options: z.array(answerText).min(2).max(6) }),
+  trueFalseQuestionSchema.extend({ prompt }),
+  fillQuestionSchema.extend({ prompt, acceptedAnswers: z.array(answerText).min(1).max(6) }),
+]).refine(
+  (question) => question.type !== "mcq" || question.answerIndex < question.options.length,
+  { path: ["answerIndex"], message: "answerIndex must point at one of the options" },
+);
+const editableQuestionSchema = questionSchema.and(z.object({ id: z.string().min(1) }));
+const versionSchema = z.number().int().nonnegative();
 
-const questionsSchema = z
-  .array(editableQuestionSchema)
-  .min(1)
-  .superRefine((questions, ctx) => {
-    questions.forEach((question, index) => {
-      if (question.type === "mcq" && question.answerIndex >= question.options.length) {
-        ctx.addIssue({
-          code: "custom",
-          path: [index, "answerIndex"],
-          message: "answerIndex must point at one of the options",
-        });
-      }
-    });
-  });
+function revalidateQuiz(id: string, courseId: string) {
+  revalidatePath(`/quiz/${id}`);
+  revalidatePath(`/courses/${courseId}`);
+}
 
-/**
- * Saves the user's question edits: rewrites the questions jsonb (ids preserved
- * so past attempts keep pointing at the same questions) and flips the
- * row-level source to "ai_edited". Title passes through unchanged.
- */
-export async function updateQuizQuestionsAction(
+export async function appendQuizQuestionAction(
   quizId: string,
-  questions: unknown[],
-): Promise<UpdateQuizQuestionsActionResult> {
+  question: unknown,
+): Promise<UpdateQuizQuestionActionResult> {
   const id = String(quizId ?? "").trim();
   if (!id) return { ok: false, error: "unknown" };
+  const parsed = questionSchema.safeParse(question);
+  if (!parsed.success) return { ok: false, error: "invalidQuestions" };
 
-  const parsed = questionsSchema.safeParse(questions);
+  const provider = getDataProvider();
+  try {
+    const quiz = await provider.getQuiz(id);
+    if (quiz.questions.length >= QUIZ_QUESTION_LIMIT) return { ok: false, error: "questionLimitReached" };
+    const saved = await provider.appendQuizQuestion(id, { ...parsed.data, id: randomUUID() });
+    if (!saved) {
+      const current = await provider.getQuiz(id);
+      return { ok: false, error: current.questions.length >= QUIZ_QUESTION_LIMIT ? "questionLimitReached" : "unknown" };
+    }
+    revalidateQuiz(id, quiz.courseId);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "unknown" };
+  }
+}
+
+/**
+ * Validates only the edited question. The rest come from the saved quiz,
+ * including any legacy questions that predate the current validation rules.
+ */
+export async function updateQuizQuestionAction(
+  quizId: string,
+  quizVersion: number,
+  question: unknown,
+): Promise<UpdateQuizQuestionActionResult> {
+  const id = String(quizId ?? "").trim();
+  if (!id || !versionSchema.safeParse(quizVersion).success) return { ok: false, error: "unknown" };
+
+  const parsed = editableQuestionSchema.safeParse(question);
   if (!parsed.success) return { ok: false, error: "invalidQuestions" };
 
   const provider = getDataProvider();
   let courseId: string;
   try {
     const quiz = await provider.getQuiz(id);
+    if (quiz.version !== quizVersion) return { ok: false, error: "quizChanged" };
+    const index = quiz.questions.findIndex((existing) => existing.id === parsed.data.id);
+    if (index < 0) return { ok: false, error: "invalidQuestions" };
+    const questions = [...quiz.questions];
+    questions[index] = parsed.data;
     courseId = quiz.courseId;
-    await provider.updateQuiz(id, parsed.data, "ai_edited");
+    const source = quiz.source === "ai" ? "ai_edited" : quiz.source;
+    if (!await provider.updateQuiz(id, questions, source, quizVersion)) {
+      return { ok: false, error: "quizChanged" };
+    }
   } catch {
     return { ok: false, error: "unknown" };
   }
 
-  revalidatePath(`/quiz/${id}`);
-  revalidatePath(`/courses/${courseId}`);
+  revalidateQuiz(id, courseId);
   return { ok: true };
 }
 
 export type SubmitQuizAttemptActionResult =
   | { ok: true; attempt: QuizAttempt }
-  | { ok: false; error: "unknown" };
+  | { ok: false; error: "quizChanged" | "unknown" };
 
 /**
  * Scores the submitted answers server-side (the client value is display-only),
@@ -84,15 +114,22 @@ export type SubmitQuizAttemptActionResult =
  */
 export async function submitQuizAttemptAction(
   quizId: string,
+  quizVersion: number,
   answers: (string | null)[],
   elapsedMs?: number,
 ): Promise<SubmitQuizAttemptActionResult> {
   const id = String(quizId ?? "").trim();
   if (!id) return { ok: false, error: "unknown" };
+  if (!versionSchema.safeParse(quizVersion).success) return { ok: false, error: "quizChanged" };
 
   const provider = getDataProvider();
   try {
     const quiz = await provider.getQuiz(id);
+    if (quiz.version !== quizVersion) return { ok: false, error: "quizChanged" };
+    if (!Array.isArray(answers) || answers.length > quiz.questions.length ||
+      answers.some((answer) => answer !== null && (typeof answer !== "string" || answer.length > 500))) {
+      return { ok: false, error: "unknown" };
+    }
     const perQuestion = quiz.questions.map((question, index) => {
       const given = answers[index] ?? "";
       return {
@@ -108,12 +145,14 @@ export async function submitQuizAttemptAction(
 
     const attempt = await provider.insertQuizAttempt({
       quizId: id,
+      quizVersion,
       courseId: quiz.courseId,
       scorePct,
       correctCount,
       totalCount,
       perQuestion,
     });
+    if (!attempt) return { ok: false, error: "quizChanged" };
     try {
       await provider.recomputeGaps(quiz.courseId);
     } catch (error) {
@@ -139,6 +178,7 @@ export async function submitQuizAttemptAction(
       }
     }
     revalidatePath(`/quiz/${id}`);
+    revalidatePath("/plan");
     return { ok: true, attempt };
   } catch {
     return { ok: false, error: "unknown" };

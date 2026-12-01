@@ -13,8 +13,8 @@ import {
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import type { ComponentType } from "react";
+import { useRef, useState, useTransition } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 import { rateFlashcardAction } from "@/lib/actions/flashcards";
 import { recordStudySessionAction } from "@/lib/actions/sessions";
@@ -48,59 +48,73 @@ const RATING_ICON: Record<SrsRating, ComponentType<{ size?: number; weight?: "fi
 export default function FlashcardReview({
   cards,
   courseNames,
+  emptyState,
 }: {
   cards: Flashcard[];
   courseNames: Record<string, string>;
+  emptyState: ReactNode;
 }) {
   const t = useTranslations("flashcards");
   const router = useRouter();
-  const [queue, setQueue] = useState<Flashcard[]>(cards);
+  // Keep the round once a card is rated. A server refresh may remove rated
+  // cards from the due list before the learner leaves the round.
+  const [round, setRound] = useState<{ cards: Flashcard[]; queue: Flashcard[] } | null>(null);
   const [flipped, setFlipped] = useState(false);
-  // the study-session record: measured wall-clock from queue start to the
-  // moment the last card leaves; a mixed-course deck records no course
-  const [startedAt] = useState(() => Date.now());
-  const recordedRef = useRef(false);
-  const sessionId =
-    cards.length > 0 && cards.every((card) => card.courseId === cards[0].courseId)
-      ? cards[0].courseId
-      : undefined;
-
-  const total = cards.length;
+  const [startedAt, setStartedAt] = useState(() => performance.now());
+  const [restarting, startRestarting] = useTransition();
+  const completion = useRef<Promise<unknown> | null>(null);
+  const roundCards = round?.cards ?? cards;
+  const queue = round?.queue ?? cards;
+  const total = roundCards.length;
   const current = queue[0];
-  const finished = !current;
   const doneCount = total - queue.length;
 
-  useEffect(() => {
-    if (!finished || recordedRef.current) return;
-    recordedRef.current = true;
-    void recordStudySessionAction("review", Date.now() - startedAt, sessionId).catch(() => {});
-  }, [finished, sessionId, startedAt]);
-
-  function rate(rating: SrsRating) {
+  function rate(rating: SrsRating, ratedAt: number) {
     if (!current || !flipped) return;
-    void rateFlashcardAction(current.id, rating).catch(() => {});
+    const ratingSaved = rateFlashcardAction(current.id, rating).catch(() => {});
+    const remaining = queue.slice(1);
+    if (rating === "again") remaining.push(current);
+    setRound({ cards: roundCards, queue: remaining });
     setFlipped(false);
-    if (rating === "again") {
-      setQueue((q) => [...q.slice(1), q[0]]);
-    } else {
-      setQueue((q) => q.slice(1));
+
+    if (remaining.length === 0 && !completion.current) {
+      const elapsed = Math.max(1, ratedAt - startedAt);
+      const courseId = roundCards.every((card) => card.courseId === current.courseId)
+        ? current.courseId
+        : undefined;
+      completion.current = ratingSaved
+        .then(() => recordStudySessionAction("review", elapsed, courseId))
+        .catch(() => {});
     }
   }
 
-  if (finished) {
+  function reviewAgain() {
+    startRestarting(async () => {
+      await completion.current;
+      completion.current = null;
+      startRestarting(() => {
+        router.refresh();
+        setStartedAt(performance.now());
+        setRound(null);
+      });
+    });
+  }
+
+  if (!current) {
+    if (!round) return emptyState;
+
     return (
       <section className="card mt-4 flex flex-col items-center gap-3 py-12 text-center">
         <span className="bg-green-soft text-green flex size-14 items-center justify-center rounded-full">
           <Trophy size={28} weight="fill" aria-hidden />
         </span>
         <h2 className="font-display text-ink text-[18px] font-bold">{t("done")}</h2>
-        <p className="text-muted max-w-sm text-[13px] font-semibold">{t("doneHint")}</p>
         <div className="mt-2 flex flex-wrap justify-center gap-2.5">
           <Link href="/" className="btn btn-secondary">
             <HouseSimple size={16} aria-hidden />
             {t("backToDashboard")}
           </Link>
-          <button type="button" className="btn btn-primary" onClick={() => router.refresh()}>
+          <button type="button" className="btn btn-primary" onClick={reviewAgain} disabled={restarting}>
             <Cards size={16} aria-hidden />
             {t("reviewAgain")}
           </button>
@@ -170,7 +184,7 @@ export default function FlashcardReview({
               <button
                 key={rating}
                 type="button"
-                onClick={() => rate(rating)}
+                onClick={(event) => rate(rating, event.timeStamp)}
                 className={`btn ${RATING_CLASS[rating]}`}
               >
                 <Icon size={16} aria-hidden />

@@ -7,19 +7,23 @@
 import { describe, expect, it } from "vitest";
 
 import { extractMaterialText } from "./extract";
+import { extractUploadText } from "./upload-parser";
 
-/** A minimal single-page PDF with a real text layer (ASCII only). */
-function minimalPdf(text: string): Uint8Array {
-  const lines = text.split("\n");
-  const content = lines
-    .map((line, i) => `BT /F1 12 Tf 50 ${760 - i * 22} Td (${line}) Tj ET`)
-    .join("\n");
+/** A minimal PDF with a real text layer (ASCII only). */
+function minimalPdf(...pages: string[]): Uint8Array {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+    `<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ...pages.flatMap((text, index) => {
+      const content = text.split("\n")
+        .map((line, i) => `BT /F1 12 Tf 50 ${760 - i * 22} Td (${line}) Tj ET`)
+        .join("\n");
+      return [
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${5 + index * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`,
+        `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+      ];
+    }),
   ];
   let pdf = "%PDF-1.4\n";
   const offsets: number[] = [];
@@ -27,6 +31,7 @@ function minimalPdf(text: string): Uint8Array {
     offsets.push(Buffer.byteLength(pdf));
     pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
   });
+
   const xrefStart = Buffer.byteLength(pdf);
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   for (const off of offsets) pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
@@ -43,6 +48,14 @@ const STUDY_LINES = [
 ];
 
 describe("extractMaterialText pdf branch (real unpdf): the caller's bytes survive", () => {
+  it("extracts an ordinary PDF through the upload child without detaching the original", async () => {
+    const bytes = minimalPdf("First page", "", "Third page");
+    const snapshot = bytes.slice();
+    await expect(extractUploadText("pdf", bytes)).resolves.toMatchObject({
+      pages: 3, pdfPageStarts: [0, 12, 14],
+    });
+    expect(bytes).toEqual(snapshot);
+  }, 20_000);
   it("does not detach the caller's buffer when pdf.js transfers its copy", async () => {
     const bytes = minimalPdf(STUDY_LINES.join("\n"));
     const snapshot = bytes.slice();
@@ -55,5 +68,12 @@ describe("extractMaterialText pdf branch (real unpdf): the caller's bytes surviv
     // and the R2 upload read it AFTER extraction).
     expect(bytes.byteLength).toBe(snapshot.byteLength);
     expect(Buffer.from(bytes).equals(Buffer.from(snapshot))).toBe(true);
+  });
+
+  it("keeps physical page offsets even when an intermediate page is blank", async () => {
+    const extracted = await extractMaterialText("pdf", minimalPdf("First page", "", "Third page"));
+    expect(extracted.pages).toBe(3);
+    expect(extracted.pdfPageStarts).toEqual([0, 12, 14]);
+    expect(extracted.text.slice(extracted.pdfPageStarts?.[2])).toBe("Third page");
   });
 });

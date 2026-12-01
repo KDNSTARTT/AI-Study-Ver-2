@@ -1,6 +1,6 @@
 "use client";
 
-import { Check } from "@phosphor-icons/react/dist/ssr";
+import { Check, PencilSimple, Trash } from "@phosphor-icons/react/dist/ssr";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
@@ -12,9 +12,13 @@ import type { Task } from "@/lib/types";
 export default function TaskRow({
   task,
   courseName,
+  onEdit,
+  onDelete,
 }: {
   task: Task;
   courseName?: string;
+  onEdit: (task: Task) => void;
+  onDelete: (task: Task) => void;
 }) {
   const t = useTranslations("tasks");
   const tCommon = useTranslations("common");
@@ -88,18 +92,40 @@ export default function TaskRow({
         </div>
       </div>
 
-      <span
-        title={t("priorityLabel", { value: task.priority })}
-        className="mt-1.5 flex shrink-0 items-center gap-1"
-        aria-label={t("priorityLabel", { value: task.priority })}
-      >
-        {Array.from({ length: 5 }, (_, i) => (
-          <span
-            key={i}
-            className={`size-[7px] rounded-full ${i < task.priority ? "bg-primary" : "bg-surface-2"}`}
-          />
-        ))}
-      </span>
+      <div className="mt-0.5 flex shrink-0 items-center gap-1">
+        <span
+          title={t("priorityLabel", { value: task.priority })}
+          className="flex items-center gap-1"
+          aria-label={t("priorityLabel", { value: task.priority })}
+        >
+          {Array.from({ length: 5 }, (_, i) => (
+            <span
+              key={i}
+              className={`size-[7px] rounded-full ${i < task.priority ? "bg-primary" : "bg-surface-2"}`}
+            />
+          ))}
+        </span>
+        <button
+          type="button"
+          aria-label={t("editTask")}
+          title={t("editTask")}
+          disabled={pending}
+          onClick={() => onEdit(task)}
+          className="text-muted hover:bg-primary-soft hover:text-primary flex size-8 cursor-pointer items-center justify-center rounded-[var(--r-btn)] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+        >
+          <PencilSimple size={16} aria-hidden />
+        </button>
+        <button
+          type="button"
+          aria-label={t("deleteTask")}
+          title={t("deleteTask")}
+          disabled={pending}
+          onClick={() => onDelete(task)}
+          className="text-muted hover:bg-red-soft hover:text-red flex size-8 cursor-pointer items-center justify-center rounded-[var(--r-btn)] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+        >
+          <Trash size={16} aria-hidden />
+        </button>
+      </div>
     </div>
   );
 }

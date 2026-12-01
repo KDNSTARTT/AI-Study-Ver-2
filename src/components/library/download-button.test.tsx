@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { downloadLibraryDocumentAction } = vi.hoisted(() => ({
@@ -20,7 +20,10 @@ beforeEach(() => {
   downloadLibraryDocumentAction.mockReset();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("DownloadButton", () => {
   it("nudges the browser to the presigned URL and shows the started note", async () => {
@@ -99,5 +102,31 @@ describe("DownloadButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "download" }));
 
     await waitFor(() => expect(screen.getByText("downloadFailed")).toBeDefined());
+  });
+
+  it("restarts the five-second notice on another refusal and allows closing it", async () => {
+    vi.useFakeTimers();
+    downloadLibraryDocumentAction.mockResolvedValue({
+      ok: false,
+      reason: "insufficientCredits",
+      wallet: { balance: 0, level: 1, xp: 0, xpToNextLevel: 500, nextLevelUpAmount: 5, weeklyAmount: 0 },
+    });
+    render(<DownloadButton documentId="doc-1" />);
+    const download = screen.getByRole("button", { name: "download" });
+
+    await act(async () => fireEvent.click(download));
+    expect(screen.getByRole("alert")).toBeDefined();
+    act(() => vi.advanceTimersByTime(4_000));
+    await act(async () => fireEvent.click(download));
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.getByRole("alert")).toBeDefined();
+    act(() => vi.advanceTimersByTime(3_999));
+    expect(screen.getByRole("alert")).toBeDefined();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => fireEvent.click(download));
+    fireEvent.click(screen.getByRole("button", { name: "close" }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

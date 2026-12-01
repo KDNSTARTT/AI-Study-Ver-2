@@ -101,6 +101,14 @@ vi.mock("@/lib/auth/d1-store", () => ({
       const user = storeState.users.find((u) => u.id === userId);
       if (user) user.email_verified = verified;
     },
+    async linkVerifiedIdentity(identity: (typeof storeState.identities)[number], replacement: string) {
+      const user = storeState.users.find((entry) => entry.id === identity.userId);
+      if (user?.email_verified === 0) {
+        user.password_hash = replacement;
+        user.email_verified = 1;
+      }
+      storeState.identities.push(identity);
+    },
     async findByTokenHash(tokenHash: string) {
       const record = storeState.sessions.get(tokenHash);
       if (!record) return null;
@@ -292,10 +300,7 @@ describe("GET /auth/google/callback", () => {
     expect(jar.entries.has(SESSION_COOKIE_NAME)).toBe(true);
   });
 
-  it("flips email_verified when linking an account that had not verified (the Task 8 decision)", async () => {
-    // Google's email proof is stronger than a password reset's (which already
-    // flips the flag), so the link path verifies too — a linked account then
-    // signs in by password without the OTP step.
+  it("clears the pending password when Google verifies an existing registration", async () => {
     storeState.users.push({
       id: "u-unverified",
       email: "unverified@example.com",
@@ -312,6 +317,7 @@ describe("GET /auth/google/callback", () => {
     expect(locationOf(response)).toBe("http://localhost:3000/");
     expect(storeState.users).toHaveLength(1);
     expect(storeState.users[0].email_verified).toBe(1);
+    expect(storeState.users[0].password_hash).toMatch(/^oauth:/);
     expect(storeState.identities).toHaveLength(1);
   });
 

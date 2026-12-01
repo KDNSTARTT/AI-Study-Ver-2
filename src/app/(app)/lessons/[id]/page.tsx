@@ -45,15 +45,14 @@ export default async function LessonPage({
   ]);
   const materialName = materials.find((m) => m.id === lesson.materialId)?.name;
 
-  // Back follows where the user came from: the course detail passes ?from=course,
-  // the Lessons list (sidebar) does not, so it returns to /lessons.
   const fromCourse = from === "course";
-  const backHref = fromCourse ? `/courses/${lesson.courseId}` : "/lessons";
-  const backLabel = fromCourse ? t("backToCourse") : t("backToLessons");
+  const fromMaterials = from === "materials";
+  const backHref = fromCourse ? `/courses/${lesson.courseId}` : fromMaterials ? "/materials" : "/lessons";
+  const backLabel = t(fromCourse ? "backToCourse" : fromMaterials ? "backToMaterials" : "backToLessons");
 
   return (
     <div className="flex flex-col gap-[18px]">
-      <LessonReadTracker courseId={lesson.courseId} />
+      <LessonReadTracker key={lesson.id} courseId={lesson.courseId} lessonId={lesson.id} />
 
       <Link
         href={backHref}
@@ -91,7 +90,7 @@ export default async function LessonPage({
           </span>
           <span className="bg-surface-2 text-ink-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-extrabold">
             <Cards size={14} aria-hidden />
-            {t("cardCount", { count: lesson.flashcardCount })}
+            {t("cardCount", { count: cards.length })}
           </span>
           <div className="ml-auto flex flex-wrap gap-2.5">
             <Link href="/review/flashcards" className="btn btn-primary">

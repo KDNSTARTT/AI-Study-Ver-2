@@ -1,5 +1,5 @@
 // The two transactional email templates (phase 9a): the password-reset link
-// and the sign-up OTP code. Pure functions returning { subject, html, text }
+// and the OTP code for sign-up or a password change. Pure functions returning { subject, html, text }
 // payloads the transport sends as-is. Copy is Vietnamese (the app's default
 // locale) and holds no em-dash, like every other user-facing string.
 
@@ -42,14 +42,19 @@ export function buildPasswordResetEmail(input: PasswordResetEmailInput): BuiltEm
 export interface OtpEmailInput {
   code: string;
   minutes?: number;
+  purpose?: "password-change";
 }
 
 export function buildOtpEmail(input: OtpEmailInput): BuiltEmail {
   const minutes = input.minutes ?? OTP_CODE_MINUTES;
-  const subject = "Mã xác thực AI Study: " + input.code;
+  const change = input.purpose === "password-change";
+  const subject = change ? "Mã xác thực đổi mật khẩu AI Study" : "Mã xác thực AI Study: " + input.code;
+  const purpose = change ? "đổi mật khẩu" : "đăng ký tài khoản";
   const intro =
-    "Mã xác thực đăng ký tài khoản AI Study của bạn là " + input.code + ". Mã hết hạn sau " + minutes + " phút.";
-  const outro = "Nếu bạn không đăng ký tài khoản, hãy bỏ qua email này.";
+    "Mã xác thực " + purpose + " AI Study của bạn là " + input.code + ". Mã hết hạn sau " + minutes + " phút.";
+  const outro = change
+    ? "Nếu bạn không yêu cầu đổi mật khẩu, hãy bỏ qua email này."
+    : "Nếu bạn không đăng ký tài khoản, hãy bỏ qua email này.";
 
   return {
     subject,

@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import {
   Exam,
   PencilSimple,
+  Plus,
   Sparkle,
   SpinnerGap,
   WarningCircle,
@@ -14,7 +15,9 @@ import { useState, useTransition } from "react";
 
 import Dialog from "@/components/ui/dialog";
 import { generateQuizAction } from "@/lib/actions/ai";
-import { updateQuizQuestionsAction } from "@/lib/actions/quiz";
+import GenerateInVietnamese from "./generate-in-vietnamese";
+import { appendQuizQuestionAction, updateQuizQuestionAction } from "@/lib/actions/quiz";
+import { QUIZ_QUESTION_LIMIT } from "@/lib/constants";
 import type { Quiz, QuizQuestion } from "@/lib/types";
 
 type QuestionDraft = {
@@ -80,15 +83,30 @@ function fromDraft(draft: QuestionDraft): QuizQuestion {
   };
 }
 
+function newQuestionDraft(): QuestionDraft {
+  return {
+    id: "",
+    type: "mcq",
+    prompt: "",
+    options: ["", ""],
+    answerIndex: 0,
+    answer: true,
+    acceptedAnswers: "",
+    explanation: "",
+    topic: "",
+  };
+}
+
 export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz: Quiz | null }) {
   const t = useTranslations("quiz");
   const tCommon = useTranslations("common");
   const router = useRouter();
 
   const [dialog, setDialog] = useState<
-    null | { kind: "edit"; draft: QuestionDraft } | { kind: "confirm" } | { kind: "overwrite" }
+    null | { kind: "edit"; draft: QuestionDraft; version?: number } | { kind: "confirm" } | { kind: "overwrite" }
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [generateInVietnamese, setGenerateInVietnamese] = useState(false);
   const [generating, startGenerating] = useTransition();
   const [saving, startSaving] = useTransition();
 
@@ -105,24 +123,18 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
       setDialog({ kind: "confirm" });
       return;
     }
-    startGenerating(async () => {
-      const result = await generateQuizAction(lessonId);
-      if (!result.ok) {
-        setActionError(
-          t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "actionFailed"),
-        );
-        return;
-      }
-      router.refresh();
-    });
+    runGeneration();
   }
 
-  function regenerate() {
+  function runGeneration() {
     if (busy) return;
-    const overwrite = dialog?.kind === "overwrite";
+    const overwriteEdited = dialog?.kind === "overwrite";
     setActionError(null);
     startGenerating(async () => {
-      const result = await generateQuizAction(lessonId, { overwriteEdited: overwrite });
+      const result = await generateQuizAction(lessonId, {
+        generateInVietnamese,
+        ...(overwriteEdited && { overwriteEdited }),
+      });
       setDialog(null);
       if (!result.ok) {
         setActionError(
@@ -130,40 +142,38 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
         );
         return;
       }
+      setGenerateInVietnamese(false);
       router.refresh();
     });
   }
 
   function saveQuestion() {
-    if (busy || dialog?.kind !== "edit") return;
-    const draft = dialog.draft;
-    const valid =
-      draft.prompt.trim() !== "" &&
-      (draft.type !== "mcq" || draft.options.every((option) => option.trim() !== "")) &&
-      (draft.type !== "fill" || draft.acceptedAnswers.trim() !== "");
-    if (!valid) {
-      setActionError(t("actionFailed"));
-      return;
-    }
+    if (busy || dialog?.kind !== "edit" || !quiz) return;
+    const { draft, version } = dialog;
+    const question = fromDraft(draft);
     setActionError(null);
-    if (!quiz) return;
-    const nextQuestions = quiz.questions.map((question) =>
-      question.id === draft.id ? fromDraft(draft) : question,
-    );
     startSaving(async () => {
-      const result = await updateQuizQuestionsAction(quiz.id, nextQuestions);
-      setDialog(null);
+      const result = version === undefined
+        ? await appendQuizQuestionAction(quiz.id, question)
+        : await updateQuizQuestionAction(quiz.id, version, question);
       if (!result.ok) {
-        setActionError(t("actionFailed"));
+        setActionError(result.error === "questionLimitReached"
+          ? t("questionLimitReached", { count: QUIZ_QUESTION_LIMIT })
+          : t(result.error === "unknown" ? "actionFailed" : result.error));
+        if (result.error === "quizChanged") {
+          setDialog(null);
+          router.refresh();
+        }
         return;
       }
+      setDialog(null);
       router.refresh();
     });
   }
 
   const dialogTitle =
     dialog?.kind === "edit"
-      ? t("editQuestion")
+      ? t(dialog.version === undefined ? "addQuestion" : "editQuestion")
       : dialog?.kind === "overwrite"
         ? t("overwriteConfirmTitle")
         : dialog?.kind === "confirm"
@@ -189,19 +199,29 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
             )}
           </>
         )}
-        <div className="ml-auto flex items-center gap-2">
-          {actionError && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {actionError && dialog?.kind !== "edit" && (
             <span className="text-red flex items-center gap-1 text-[12px] font-bold">
               <WarningCircle size={13} aria-hidden />
               {actionError}
             </span>
           )}
           {quiz && (
-            <Link href={`/quiz/${quiz.id}`} className="btn btn-primary">
-              <Exam size={16} aria-hidden />
-              {t("openQuiz")}
-            </Link>
+            <>
+              <Link href={`/quiz/${quiz.id}`} className="btn btn-primary">
+                <Exam size={16} aria-hidden />
+                {t("openQuiz")}
+              </Link>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => {
+                setActionError(null);
+                setDialog({ kind: "edit", draft: newQuestionDraft() });
+              }}>
+                <Plus size={16} aria-hidden />
+                {t("addQuestion")}
+              </button>
+            </>
           )}
+          <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={generate}>
             {generating ? (
               <SpinnerGap size={16} className="animate-spin" aria-hidden />
@@ -239,7 +259,10 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
                 title={t("editQuestion")}
                 className="text-muted hover:bg-primary-soft hover:text-primary flex size-8 cursor-pointer items-center justify-center rounded-[var(--r-btn)] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft disabled:cursor-default disabled:opacity-60"
                 disabled={busy}
-                onClick={() => setDialog({ kind: "edit", draft: toDraft(question) })}
+                onClick={() => {
+                  setActionError(null);
+                  setDialog({ kind: "edit", draft: toDraft(question), version: quiz.version });
+                }}
               >
                 <PencilSimple size={15} aria-hidden />
               </button>
@@ -251,12 +274,34 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
       <Dialog
         open={dialog !== null}
         onClose={() => {
-          if (!busy) setDialog(null);
+          if (!busy) {
+            if (dialog?.kind === "edit") setActionError(null);
+            setDialog(null);
+          }
         }}
         title={dialogTitle}
       >
         {dialog?.kind === "edit" && (
           <div className="flex flex-col gap-3.5">
+            {dialog.version === undefined && (
+              <label className="flex flex-col gap-1.5">
+                <span className="text-muted text-[11px] font-extrabold tracking-[0.5px] uppercase">
+                  {t("questionTypeLabel")}
+                </span>
+                <select
+                  className="input cursor-pointer"
+                  value={dialog.draft.type}
+                  onChange={(event) => {
+                    const type = event.target.value as QuestionDraft["type"];
+                    setDialog({ ...dialog, draft: { ...dialog.draft, type } });
+                  }}
+                >
+                  <option value="mcq">{t("questionTypeMcq")}</option>
+                  <option value="true_false">{t("questionTypeTrueFalse")}</option>
+                  <option value="fill">{t("questionTypeFill")}</option>
+                </select>
+              </label>
+            )}
             <label className="flex flex-col gap-1.5">
               <span className="text-muted text-[11px] font-extrabold tracking-[0.5px] uppercase">
                 {t("promptLabel")}
@@ -282,6 +327,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
                     <input
                       key={optionIndex}
                       className="input"
+                      aria-label={t("optionNumber", { number: optionIndex + 1 })}
                       value={option}
                       onChange={(event) =>
                         setDialog((prev) => {
@@ -294,6 +340,32 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
                       }
                     />
                   ))}
+                  {dialog.version === undefined && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={busy || dialog.draft.options.length >= 6}
+                        onClick={() => setDialog({
+                          ...dialog, draft: { ...dialog.draft, options: [...dialog.draft.options, ""] },
+                        })}
+                      >
+                        {t("addOption")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={busy || dialog.draft.options.length <= 2}
+                        onClick={() => {
+                          const options = dialog.draft.options.slice(0, -1);
+                          const answerIndex = Math.min(dialog.draft.answerIndex, options.length - 1);
+                          setDialog({ ...dialog, draft: { ...dialog.draft, options, answerIndex } });
+                        }}
+                      >
+                        {t("removeOption")}
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted text-[11px] font-extrabold tracking-[0.5px] uppercase">
@@ -390,8 +462,12 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
               />
             </label>
 
+            {actionError && <p role="alert" className="text-red text-[12px] font-bold">{actionError}</p>}
             <div className="flex items-center justify-end gap-3">
-              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDialog(null)}>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => {
+                setActionError(null);
+                setDialog(null);
+              }}>
                 {t("cancel")}
               </button>
               <button type="button" className="btn btn-primary" disabled={busy} onClick={saveQuestion}>
@@ -407,6 +483,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
             <p className="text-ink-2 text-[13.5px] font-semibold">
               {dialog.kind === "overwrite" ? t("overwriteConfirmBody") : t("regenerateConfirmBody")}
             </p>
+            <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
             <div className="flex items-center justify-end gap-3">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDialog(null)}>
                 {t("cancel")}
@@ -415,7 +492,7 @@ export default function LessonQuiz({ lessonId, quiz }: { lessonId: string; quiz:
                 type="button"
                 className={`btn ${dialog.kind === "overwrite" ? "btn-danger" : "btn-primary"}`}
                 disabled={busy}
-                onClick={regenerate}
+                onClick={runGeneration}
               >
                 {generating ? (
                   <SpinnerGap size={16} className="animate-spin" aria-hidden />

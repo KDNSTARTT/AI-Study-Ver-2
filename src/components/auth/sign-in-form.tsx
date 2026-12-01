@@ -61,11 +61,8 @@ export default function SignInForm({ googleEnabled = false }: { googleEnabled?: 
     if (pending) return;
     const errors = validate();
     setFieldErrors(errors);
-    if (Object.keys(errors).length > 0 || formError) {
-      if (Object.keys(errors).length === 0) setFormError(null);
-      return;
-    }
     setFormError(null);
+    if (Object.keys(errors).length > 0) return;
 
     startTransition(async () => {
       if (mode === "signup") {

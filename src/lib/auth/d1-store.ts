@@ -65,6 +65,9 @@ export interface D1AuthStore extends SessionStore {
   }): Promise<AuthUserRow>;
   setEmailVerified(userId: string, verified: number): Promise<void>;
   updatePasswordHash(userId: string, passwordHash: string): Promise<void>;
+  linkVerifiedIdentity(identity: AuthIdentityRecord, pendingPasswordReplacement: string): Promise<void>;
+  applyPasswordReset(userId: string, tokenHash: string, oldHash: string, newHash: string, now: string): Promise<boolean>;
+  insertIfPasswordCurrent(record: SessionRecord, passwordHash: string): Promise<boolean>;
   /** Phase 9a stores, behind the pure cores' interfaces. */
   resetTokens: PasswordResetStore;
   otp: EmailOtpStore;
@@ -182,6 +185,53 @@ export function createD1AuthStore(client: D1Client): D1AuthStore {
       await client.query("update users set password_hash = ? where id = ?", [passwordHash, userId]);
     },
 
+    async linkVerifiedIdentity(identity, pendingPasswordReplacement) {
+      const { id, userId, provider, providerSub, createdAt } = identity;
+      await client.batch([
+        {
+          sql: "insert into auth_identities (id, user_id, provider, provider_sub, created_at) values (?, ?, ?, ?, ?)",
+          params: [id, userId, provider, providerSub, createdAt],
+        },
+        {
+          sql: "delete from email_otp where user_id in (select id from users where id = ? and email_verified = 0)",
+          params: [userId],
+        },
+        {
+          sql: "update users set password_hash = ?, email_verified = 1 where id = ? and email_verified = 0",
+          params: [pendingPasswordReplacement, userId],
+        },
+      ]);
+    },
+
+    async applyPasswordReset(userId, tokenHash, oldHash, newHash, now) {
+      // The fresh salted hash identifies this successful transition for the
+      // cleanup statements in the same transaction.
+      const changed = "user_id in (select id from users where id = ? and password_hash = ?)";
+      const [updated] = await client.batch([
+        {
+          sql: `update users set password_hash = ?, email_verified = 1
+                where id = ? and password_hash = ? and exists (
+                  select 1 from password_resets where user_id = users.id and token_hash = ? and expires_at > ?
+                ) returning id`,
+          params: [newHash, userId, oldHash, tokenHash, now],
+        },
+        { sql: `delete from password_resets where ${changed}`, params: [userId, newHash] },
+        { sql: `delete from auth_sessions where ${changed}`, params: [userId, newHash] },
+        { sql: `delete from email_otp where ${changed}`, params: [userId, newHash] },
+      ]);
+      return updated.length === 1;
+    },
+
+    async insertIfPasswordCurrent(record, passwordHash) {
+      const rows = await client.query(
+        `insert into auth_sessions (id, user_id, token_hash, created_at, expires_at)
+         select ?, id, ?, ?, ? from users
+         where id = ? and email_verified = 1 and password_hash = ? returning id`,
+        [record.id, record.tokenHash, record.createdAt, record.expiresAt, record.userId, passwordHash],
+      );
+      return rows.length === 1;
+    },
+
     resetTokens: {
       async insert(record) {
         await client.query(
@@ -256,8 +306,20 @@ export function createD1AuthStore(client: D1Client): D1AuthStore {
         await client.query("delete from email_otp where expires_at <= ?", [nowIso]);
       },
 
-      async setAttempts(id, attempts) {
-        await client.query("update email_otp set attempts = ? where id = ?", [attempts, id]);
+      async recordFailure(id, now, maximum) {
+        const [row] = await client.query<{ attempts: number }>(
+          "update email_otp set attempts = attempts + 1 where id = ? and expires_at > ? and attempts < ? returning attempts",
+          [id, now, maximum],
+        );
+        return row?.attempts ?? null;
+      },
+
+      async consume(id, now, maximum) {
+        const rows = await client.query(
+          "delete from email_otp where id = ? and expires_at > ? and attempts < ? returning id",
+          [id, now, maximum],
+        );
+        return rows.length === 1;
       },
     },
 

@@ -14,20 +14,45 @@ import { getSessionProvider } from "@/lib/session-profile";
 export default async function FlashcardsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ course?: string; topic?: string }>;
+  searchParams: Promise<{ course?: string; topic?: string; lesson?: string }>;
 }) {
-  const { course, topic } = await searchParams;
+  const { course, topic, lesson } = await searchParams;
   const courseFilter = course?.trim() || undefined;
   const topicFilter = topic?.trim();
+  const lessonFilter = lesson?.trim() || undefined;
   const [cards, courses, t] = await Promise.all([
     getSessionProvider().getDueFlashcards(courseFilter),
     getSessionProvider().getCourses(),
     getTranslations("flashcards"),
   ]);
   const courseNames = Object.fromEntries(courses.map((c) => [c.id, c.name]));
-  const filtered = topicFilter
-    ? cards.filter((card) => card.topic.trim() === topicFilter)
-    : cards;
+  const filtered = cards.filter((card) =>
+    (!topicFilter || card.topic.trim() === topicFilter) && (!lessonFilter || card.lessonId === lessonFilter),
+  );
+  const emptyState = (
+    <section className="card">
+      {topicFilter ? (
+        <div className="flex flex-col items-center gap-3">
+          <EmptyState
+            title={t("filterEmptyTitle")}
+            hint={t("filterEmptyHint")}
+            icon={<Cards size={26} aria-hidden />}
+            className="w-full"
+          />
+          {/* The generate-from-gap buttons live on the Review screen. */}
+          <Link href="/review" className="btn btn-secondary">
+            {t("filterEmptyCta")}
+          </Link>
+        </div>
+      ) : (
+        <EmptyState
+          title={t("empty")}
+          hint={t("emptyHint")}
+          icon={<Cards size={26} aria-hidden />}
+        />
+      )}
+    </section>
+  );
 
   return (
     <div>
@@ -36,36 +61,12 @@ export default async function FlashcardsPage({
         subtitle={t("subtitle")}
         count={t("countDue", { count: filtered.length })}
       />
-      {filtered.length === 0 ? (
-        <section className="card">
-          {topicFilter ? (
-            <div className="flex flex-col items-center gap-3">
-              <EmptyState
-                title={t("filterEmptyTitle")}
-                hint={t("filterEmptyHint")}
-                icon={<Cards size={26} aria-hidden />}
-                className="w-full"
-              />
-              {/* Task 6: the generate-from-gap buttons live on the gap rows of the Review screen */}
-              <Link href="/review" className="btn btn-secondary">
-                {t("filterEmptyCta")}
-              </Link>
-            </div>
-          ) : (
-            <EmptyState
-              title={t("empty")}
-              hint={t("emptyHint")}
-              icon={<Cards size={26} aria-hidden />}
-            />
-          )}
-        </section>
-      ) : (
-        <FlashcardReview
-          key={`${filtered.length}-${filtered[0]?.id ?? ""}`}
-          cards={filtered}
-          courseNames={courseNames}
-        />
-      )}
+      <FlashcardReview
+        key={JSON.stringify([courseFilter, topicFilter || undefined, lessonFilter])}
+        cards={filtered}
+        courseNames={courseNames}
+        emptyState={emptyState}
+      />
     </div>
   );
 }

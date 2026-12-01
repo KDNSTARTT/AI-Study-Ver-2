@@ -6,6 +6,7 @@
 import type {
   Course,
   CourseColor,
+  CourseMilestone,
   Flashcard,
   KnowledgeGap,
   Lesson,
@@ -55,6 +56,14 @@ export interface CourseRow {
   exam_date: string;
   description: string;
   created_at: string;
+}
+
+export interface CourseMilestoneRow {
+  id: string;
+  course_id: string;
+  name: string | null;
+  due_at: string;
+  calendar_day: string | null;
 }
 
 export interface MaterialRow {
@@ -114,6 +123,7 @@ export interface FlashcardRow {
 }
 
 export interface QuizRow {
+  version: number;
   id: string;
   user_id: string;
   course_id: string;
@@ -168,6 +178,9 @@ export interface StudyPlanEntryRow {
   date: string;
   planned_minutes: number;
   status: string;
+  lesson_id?: string | null;
+  quiz_id?: string | null;
+  completed_automatically?: number;
 }
 
 export interface StudySessionRow {
@@ -207,16 +220,20 @@ export function dayIso(value: string): string {
 
 // ---------- mappers ----------
 
-export function toCourse(row: CourseRow): Course {
+export function toCourse(row: CourseRow, milestones: CourseMilestone[] = []): Course {
   return {
     id: row.id,
     name: row.name,
     code: row.code ?? undefined,
     color: row.color as CourseColor,
     goal: row.goal,
-    examDate: iso(row.exam_date),
+    milestones,
     description: row.description,
   };
+}
+
+export function toCourseMilestone(row: CourseMilestoneRow): CourseMilestone {
+  return { id: row.id, name: row.name, dueAt: row.due_at, calendarDay: row.calendar_day ?? undefined };
 }
 
 export function toMaterial(row: MaterialRow): Material {
@@ -291,6 +308,7 @@ export function toFlashcard(row: FlashcardRow): Flashcard {
 
 export function toQuiz(row: QuizRow): Quiz {
   return {
+    version: row.version,
     id: row.id,
     courseId: row.course_id,
     lessonId: row.lesson_id ?? undefined,
@@ -320,8 +338,11 @@ export function toPlanEntry(row: StudyPlanEntryRow): StudyPlanEntry {
     activity: row.activity as StudyPlanEntry["activity"],
     title: row.title,
     date: dayIso(row.date),
+    calendarDay: row.date.slice(0, 10),
     plannedMinutes: row.planned_minutes,
     status: row.status as PlanEntryStatus,
+    targetId: row.quiz_id ?? row.lesson_id ?? undefined,
+    completedAutomatically: row.completed_automatically === 1 || undefined,
   };
 }
 
@@ -392,6 +413,7 @@ export interface TutorConversationRow {
   title: string;
   messages: TutorConversationTurn[] | null;
   archived_at: string | null;
+  read_only?: number;
   created_at: string;
   updated_at: string;
 }
@@ -404,6 +426,7 @@ export function toTutorConversation(row: TutorConversationRow): TutorConversatio
     messages: row.messages ?? [],
     // DB default null; the test harness omits unset columns
     archivedAt: row.archived_at ?? null,
+    ...(row.read_only === 1 ? { readOnly: true } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -526,12 +549,14 @@ export function toLibraryDocumentCard(row: LibraryDocumentRow): LibraryDocumentC
     subjectId: row.subject_id,
     subjectName: row.subject_name,
     courseCode: row.course_code ?? undefined,
-    createdAt: iso(row.created_at),
+    // Pagination compares SQLite's stored timestamp text and ID verbatim.
+    createdAt: row.created_at,
   };
 }
 
 /** The detail read also selects the payload columns the browse list never carries. */
 export type LibraryDocumentDetailRow = LibraryDocumentRow & {
+  pdf_page_count: number | null;
   storage_path: string;
   raw_text: string;
   preview_html: string | null;

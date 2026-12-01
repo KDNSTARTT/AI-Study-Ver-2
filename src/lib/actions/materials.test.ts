@@ -1,29 +1,49 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_MATERIAL_TEXT } from "@/lib/constants";
+import { PrivateStorageError } from "@/lib/private-storage";
 
 import { createMaterialAction } from "./materials";
 
-const { createMaterial, extractMaterialText } = vi.hoisted(() => ({
+const { createMaterial, extractMaterialText, getCourse } = vi.hoisted(() => ({
   createMaterial: vi.fn(async () => ({})),
   extractMaterialText: vi.fn(),
+  getCourse: vi.fn(async () => ({})),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 vi.mock("@/lib/data-provider", () => ({
-  getDataProvider: () => ({ createMaterial }),
+  getDataProvider: () => ({ createMaterial, getCourse }),
 }));
 
 vi.mock("@/lib/extract", () => ({
   MAX_MATERIAL_BYTES: 20 * 1024 * 1024,
-  extractMaterialText,
   countWords: (text: string) => text.trim().match(/[\p{L}\p{N}']+/gu)?.length ?? 0,
 }));
+vi.mock("@/lib/upload-parser", () => ({ extractUploadText: extractMaterialText }));
 
 describe("createMaterialAction", () => {
+  it("checks course access before extracting uploaded files", async () => {
+    getCourse.mockRejectedValueOnce(new Error("Course unavailable"));
+    const form = new FormData();
+    form.set("courseId", "c1");
+    form.set("file", new File(["test"], "file.txt"));
+    expect(await createMaterialAction(form)).toEqual({ ok: false, error: "unknown" });
+    expect(extractMaterialText).not.toHaveBeenCalled();
+    expect(createMaterial).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each(["storageLimit", "storageReconciling"] as const)("reports %s to the upload dialog", async (reason) => {
+    createMaterial.mockRejectedValueOnce(new PrivateStorageError(reason));
+    extractMaterialText.mockResolvedValue({ text: "extracted" });
+    const form = new FormData();
+    form.set("courseId", "c1");
+    form.set("file", new File(["test"], "file.txt"));
+    expect(await createMaterialAction(form)).toEqual({ ok: false, error: reason });
   });
 
   it("logs and returns unknown when the provider write fails", async () => {

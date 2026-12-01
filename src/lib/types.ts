@@ -12,8 +12,17 @@ export interface Course {
   code?: string;
   color: CourseColor;
   goal: string;
-  examDate: string;
+  milestones: CourseMilestone[];
   description: string;
+}
+
+export interface CourseMilestone {
+  id: string;
+  /** The default exam uses a localized display name. */
+  name: string | null;
+  dueAt: string;
+  /** Original day for a date-only exam, which completes the following midnight. */
+  calendarDay?: string;
 }
 
 export type MaterialType = "pdf" | "docx" | "txt" | "paste";
@@ -120,6 +129,7 @@ export interface FillQuestion extends QuestionBase {
 export type QuizQuestion = McqQuestion | TrueFalseQuestion | FillQuestion;
 
 export interface Quiz {
+  version: number;
   id: string;
   courseId: string;
   lessonId?: string;
@@ -156,17 +166,48 @@ export interface Task {
   status: TaskStatus;
 }
 
+/** Form payload for creating or editing a task; the id and status are never client-settable on edit. */
+export interface TaskInput {
+  id?: string;
+  courseId?: string;
+  title: string;
+  deadline: string;
+  priority: number;
+  difficulty: number;
+  estimatedMinutes: number;
+}
+
 export type PlanActivity = "lesson" | "flashcards" | "quiz" | "review";
 export type PlanEntryStatus = "planned" | "done" | "missed";
 
 export interface StudyPlanEntry {
   id: string;
   date: string;
+  calendarDay?: string;
   activity: PlanActivity;
   title: string;
   courseId?: string;
   plannedMinutes: number;
   status: PlanEntryStatus;
+  targetId?: string;
+  completedAutomatically?: boolean;
+}
+
+export interface StudyPlanInput {
+  id?: string;
+  title: string;
+  date: string;
+  activity: PlanActivity;
+  courseId?: string;
+  plannedMinutes: number;
+  targetId?: string;
+}
+
+export interface StudyPlanTarget {
+  id: string;
+  courseId: string;
+  title: string;
+  activity: Exclude<PlanActivity, "review">;
 }
 
 export type SessionKind = "lesson" | "flashcards" | "quiz" | "review" | "minigame";
@@ -227,9 +268,8 @@ export interface FocusAction {
 export interface DeadlineItem {
   id: string;
   kind: "exam" | "task";
-  /** task items: the raw task title; exam items: the course name (the display
-   * title renders through the dashboard catalog from courseCode) */
   title: string;
+  defaultMilestone?: boolean;
   courseId: string;
   courseName: string;
   /** exam items only: the course code the deadline title interpolates */
@@ -280,6 +320,7 @@ export interface ReviewSuggestion {
 }
 
 export interface DashboardData {
+  nextMilestoneAt?: string;
   todayFocus: {
     /** null = nothing to prioritize yet; real scoring arrives in Phase 4 */
     primary: FocusAction | null;
@@ -337,6 +378,10 @@ export interface School {
   shortName?: string;
 }
 
+export interface LibrarySchool extends School {
+  documentCount: number;
+}
+
 export interface Subject {
   id: string;
   name: string;
@@ -346,6 +391,13 @@ export interface Subject {
 export interface LibraryDocumentFilter {
   schoolId?: string;
   subjectId?: string;
+}
+
+export type LibraryDocumentCursor = Pick<LibraryDocumentCard, "createdAt" | "id">;
+
+export interface LibraryDocumentPaging {
+  limit: number;
+  cursor?: LibraryDocumentCursor;
 }
 
 /**
@@ -363,19 +415,15 @@ export interface LibraryDocumentCard {
   subjectId: string;
   subjectName: string;
   courseCode?: string;
+  /** Stored order key. Keep the original timestamp representation for pagination. */
   createdAt: string;
 }
 
-/**
- * One library document for the view page. `text` rides on txt documents
- * (the one upload-time extraction), `previewHtml` on docx (the upload-time
- * HTML conversion) and `previewUrl` on pdf (a short-lived presigned GET URL
- * the iframe loads directly from R2). The other fields stay undefined.
- */
+/** Shared library metadata and the format-specific preview excerpt or page count. */
 export interface LibraryDocumentDetail extends LibraryDocumentCard {
   text?: string;
   previewHtml?: string;
-  previewUrl?: string;
+  pdfPageCount?: number;
 }
 
 /**
@@ -384,7 +432,9 @@ export interface LibraryDocumentDetail extends LibraryDocumentCard {
  */
 export interface DownloadWalletInfo {
   balance: number;
+  /** Credit eligibility level, calculated from Library publication XP. */
   level: number;
+  /** XP from accepted Library publications. */
   xp: number;
   /** XP still needed for the next level-up bundle (0 when none remains) */
   xpToNextLevel: number;
@@ -400,17 +450,30 @@ export type LibraryDownloadResult =
 
 // ============================================================ tutor conversations (Phase 7)
 
+export interface TutorSource {
+  materialId: string;
+  materialName: string;
+  page: number | null;
+}
+
+export interface TutorPassage extends TutorSource {
+  text: string;
+}
+
 export interface TutorConversationTurn {
   role: "user" | "assistant";
   content: string;
   /** ISO timestamp of the turn */
   at: string;
+  sources?: TutorSource[];
+  noEvidence?: boolean;
 }
 
 export interface TutorConversation {
   id: string;
   /** null when the parent course was deleted — history survives the course */
   courseId: string | null;
+  readOnly?: boolean;
   title: string;
   messages: TutorConversationTurn[];
   /** null while the conversation is active; archived conversations are exempt from the cap */

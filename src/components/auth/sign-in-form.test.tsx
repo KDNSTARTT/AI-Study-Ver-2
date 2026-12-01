@@ -83,6 +83,33 @@ describe("SignInForm (self-built auth)", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
+  it("submits corrected credentials on the first click after a server error", async () => {
+    signInAction.mockResolvedValueOnce({ ok: false, error: "invalid_credentials" });
+    signInAction.mockResolvedValueOnce({ ok: true });
+    render(<SignInForm />);
+
+    fireEvent.change(screen.getByLabelText("fieldEmail"), {
+      target: { value: "student@example.com" },
+    });
+    const password = screen.getByLabelText("fieldPassword");
+    fireEvent.change(password, { target: { value: "wrong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "signIn" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("invalid_credentials");
+
+    fireEvent.change(password, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "signIn" }));
+    expect(screen.getByText("errPasswordRequired")).toBeDefined();
+    expect(signInAction).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(password, { target: { value: "right-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "signIn" }));
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+    expect(signInAction).toHaveBeenCalledTimes(2);
+    expect(signInAction).toHaveBeenLastCalledWith("student@example.com", "right-password");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("signs up and routes to the OTP verify screen (no session before verification)", async () => {
     signUpAction.mockResolvedValue({ ok: true, needsVerification: true });
     render(<SignInForm />);

@@ -12,7 +12,13 @@ import { GAP_MIN_ITEMS, buildGapRound, createRng, isGapCorrect, type GapItem } f
  * with its longest word blanked. Wrong guesses only cost another attempt;
  * the round ends when every item is solved.
  */
-export default function GapGame({ cards }: { cards: { front: string; back: string }[] }) {
+export default function GapGame({
+  cards,
+  backHref,
+}: {
+  cards: { front: string; back: string }[];
+  backHref?: string;
+}) {
   const t = useTranslations("minigames");
   const [seed, setSeed] = useState(0);
   const [index, setIndex] = useState(0);
@@ -69,6 +75,7 @@ export default function GapGame({ cards }: { cards: { front: string; back: strin
           total={items.length}
           attempts={attempts}
           onPlayAgain={rebuild}
+          backHref={backHref}
         />
       ) : (
         <>

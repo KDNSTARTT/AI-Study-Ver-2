@@ -10,7 +10,7 @@ import { LESSON_READ_MIN_MS } from "@/lib/sessions";
  * count as a read, records one kind "lesson" study session (which awards its
  * XP once). Renders nothing.
  */
-export default function LessonReadTracker({ courseId }: { courseId: string }) {
+export default function LessonReadTracker({ courseId, lessonId }: { courseId: string; lessonId: string }) {
   const recordedRef = useRef(false);
   const [startedAt] = useState(() => Date.now());
 
@@ -18,10 +18,10 @@ export default function LessonReadTracker({ courseId }: { courseId: string }) {
     const timer = setTimeout(() => {
       if (recordedRef.current) return;
       recordedRef.current = true;
-      void recordStudySessionAction("lesson", Date.now() - startedAt, courseId).catch(() => {});
+      void recordStudySessionAction("lesson", Date.now() - startedAt, courseId, lessonId).catch(() => {});
     }, LESSON_READ_MIN_MS);
     return () => clearTimeout(timer);
-  }, [courseId, startedAt]);
+  }, [courseId, lessonId, startedAt]);
 
   return null;
 }

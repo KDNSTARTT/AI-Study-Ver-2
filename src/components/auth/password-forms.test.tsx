@@ -2,12 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { replace, refresh, requestPasswordResetAction, resetPasswordAction, changePasswordAction } = vi.hoisted(() => ({
+const { replace, refresh, requestPasswordResetAction, resetPasswordAction, requestPasswordChangeAction } = vi.hoisted(() => ({
   replace: vi.fn(),
   refresh: vi.fn(),
   requestPasswordResetAction: vi.fn(),
   resetPasswordAction: vi.fn(),
-  changePasswordAction: vi.fn(),
+  requestPasswordChangeAction: vi.fn(),
 }));
 
 vi.mock("next-intl", () => ({
@@ -22,7 +22,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/actions/auth", () => ({
   requestPasswordResetAction,
   resetPasswordAction,
-  changePasswordAction,
+  requestPasswordChangeAction,
 }));
 
 import ForgotPasswordForm from "./forgot-password-form";
@@ -34,7 +34,7 @@ beforeEach(() => {
   refresh.mockClear();
   requestPasswordResetAction.mockReset();
   resetPasswordAction.mockReset();
-  changePasswordAction.mockReset();
+  requestPasswordChangeAction.mockReset();
 });
 
 afterEach(cleanup);
@@ -110,8 +110,8 @@ describe("ResetPasswordForm", () => {
 });
 
 describe("ChangePasswordForm", () => {
-  it("submits both passwords and shows the success message", async () => {
-    changePasswordAction.mockResolvedValue({ ok: true });
+  it("submits both passwords to request a code", async () => {
+    requestPasswordChangeAction.mockResolvedValue({ ok: true, requestId: "request" });
     render(<ChangePasswordForm />);
 
     fireEvent.change(screen.getByLabelText("fieldCurrentPassword"), {
@@ -120,16 +120,16 @@ describe("ChangePasswordForm", () => {
     fireEvent.change(screen.getByLabelText("fieldNewPassword"), {
       target: { value: "next-password" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "changePasswordSubmit" }));
+    fireEvent.click(screen.getByRole("button", { name: "changePasswordSendCode" }));
 
     await waitFor(() =>
-      expect(changePasswordAction).toHaveBeenCalledWith("current-password", "next-password"),
+      expect(requestPasswordChangeAction).toHaveBeenCalledWith("current-password", "next-password"),
     );
-    expect(screen.getByText("changePasswordSuccess")).toBeDefined();
+    expect(await screen.findByLabelText("fieldOtp")).toBeDefined();
   });
 
   it("maps wrong_current_password to the alert", async () => {
-    changePasswordAction.mockResolvedValue({ ok: false, error: "wrong_current_password" });
+    requestPasswordChangeAction.mockResolvedValue({ ok: false, error: "wrong_current_password" });
     render(<ChangePasswordForm />);
 
     fireEvent.change(screen.getByLabelText("fieldCurrentPassword"), {
@@ -138,7 +138,7 @@ describe("ChangePasswordForm", () => {
     fireEvent.change(screen.getByLabelText("fieldNewPassword"), {
       target: { value: "next-password" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "changePasswordSubmit" }));
+    fireEvent.click(screen.getByRole("button", { name: "changePasswordSendCode" }));
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toBe("wrong_current_password"),
@@ -152,9 +152,9 @@ describe("ChangePasswordForm", () => {
       target: { value: "current-password" },
     });
     fireEvent.change(screen.getByLabelText("fieldNewPassword"), { target: { value: "abc" } });
-    fireEvent.click(screen.getByRole("button", { name: "changePasswordSubmit" }));
+    fireEvent.click(screen.getByRole("button", { name: "changePasswordSendCode" }));
 
-    expect(changePasswordAction).not.toHaveBeenCalled();
+    expect(requestPasswordChangeAction).not.toHaveBeenCalled();
     expect(screen.getByText("errPasswordShort")).toBeDefined();
   });
 });

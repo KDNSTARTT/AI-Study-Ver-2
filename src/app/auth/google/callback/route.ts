@@ -83,24 +83,15 @@ export async function GET(request: NextRequest) {
     if (!user) {
       const existing = await store.findUserByEmail(normalized);
       if (existing) {
-        // Google verified the email: an existing password account links
-        // automatically instead of erroring (the plan's linking rule).
         user = existing;
-        // The Task 8 decision (Task 5 audit #5): Google's email proof is
-        // stronger than a password reset's (which already flips the flag),
-        // so the link path verifies too — a linked account then signs in by
-        // password without the OTP step.
-        if (existing.email_verified !== 1) {
-          await store.setEmailVerified(existing.id, 1);
-          user = { ...existing, email_verified: 1 };
-        }
-        await store.identities.insert({
+        // Only a previously verified account can keep its password.
+        await store.linkVerifiedIdentity({
           id: randomUUID(),
           userId: existing.id,
           provider: "google",
           providerSub: info.sub,
           createdAt: new Date().toISOString(),
-        });
+        }, `oauth:${randomBytes(32).toString("hex")}`);
       }
     }
     if (!user) {

@@ -62,4 +62,6 @@ next-env.d.ts
 /references/
 /deliverables/
 /.agents/
+
+# Codex CLI per-project sandbox config — machine-specific absolute paths
 /.codex/

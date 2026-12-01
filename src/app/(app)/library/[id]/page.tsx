@@ -4,9 +4,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import DownloadButton from "@/components/library/download-button";
+import PdfPreview from "@/components/library/pdf-preview";
 import ReportButton from "@/components/library/report-button";
 import { EmptyState } from "@/components/ui/state-blocks";
 import { getSessionProvider } from "@/lib/session-profile";
+import { libraryHref, type LibraryBrowseParams } from "@/lib/library-browse";
 import type { LibraryDocumentDetail } from "@/lib/types";
 
 async function loadDocument(id: string): Promise<LibraryDocumentDetail | null> {
@@ -25,17 +27,21 @@ const TYPE_LABEL_KEY = {
 
 export default async function LibraryDocumentPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<LibraryBrowseParams>;
 }) {
   const { id } = await params;
-  const [doc, t] = await Promise.all([loadDocument(id), getTranslations("library")]);
+  const [doc, t, filters] = await Promise.all([loadDocument(id), getTranslations("library"), searchParams]);
   if (!doc) notFound();
+  const schoolId = filters.school === doc.schoolId ? doc.schoolId : undefined;
+  const subjectId = filters.subject === doc.subjectId ? doc.subjectId : undefined;
 
   return (
-    <div className="flex flex-col gap-[18px]">
+    <div data-library-document className="flex min-w-0 flex-col gap-[18px]">
       <Link
-        href="/library"
+        href={libraryHref(schoolId, subjectId)}
         className="text-muted hover:text-primary inline-flex w-fit cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[13px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
       >
         <ArrowLeft size={14} aria-hidden />
@@ -66,7 +72,7 @@ export default async function LibraryDocumentPage({
                 {t("statsDownloads")}: {doc.downloadsCount}
               </span>
             </div>
-            <div className="flex items-start gap-3">
+            <div className="flex flex-wrap items-start gap-3">
               <DownloadButton documentId={doc.id} />
               <ReportButton documentId={doc.id} />
             </div>
@@ -75,31 +81,22 @@ export default async function LibraryDocumentPage({
       </section>
 
       <section className="card flex flex-col gap-3">
-        {doc.type === "pdf" &&
-          (doc.previewUrl ? (
-            <>
-              <h2 className="card-title inline-flex items-center gap-2">
-                <Eye size={17} aria-hidden />
-                {t("previewPdfTitle")}
-              </h2>
-              {/* The presigned URL renders the real file inline; a pdf.js
-                  custom viewer is the designated upgrade if the iframe UX
-                  disappoints (architecture.md, 9c). */}
-              <iframe
-                src={doc.previewUrl}
-                title={doc.title}
-                className="bg-surface-2 h-[640px] w-full rounded-[var(--r-btn)] border"
-              />
-            </>
-          ) : (
-            <EmptyState title={t("previewUnavailable")} />
-          ))}
+        {doc.type === "pdf" && (
+          <>
+            <h2 className="card-title inline-flex items-center gap-2">
+              <Eye size={17} aria-hidden />
+              {t("previewPdfTitle")}
+            </h2>
+            {doc.pdfPageCount
+              ? <PdfPreview key={doc.id} documentId={doc.id} pageCount={doc.pdfPageCount} />
+              : <EmptyState title={t("previewPending")} />}
+          </>
+        )}
         {doc.type === "docx" && (
           <>
             <h2 className="card-title">{t("previewDocxTitle")}</h2>
-            {/* mammoth HTML converted at upload, stored once in preview_html */}
             <div
-              className="docx-preview max-w-none"
+              className="docx-preview min-w-0 wrap-anywhere"
               dangerouslySetInnerHTML={{ __html: doc.previewHtml ?? "" }}
             />
           </>
@@ -107,7 +104,7 @@ export default async function LibraryDocumentPage({
         {doc.type === "txt" && (
           <>
             <h2 className="card-title">{t("previewTxtTitle")}</h2>
-            <p className="text-ink-2 max-h-[640px] overflow-y-auto whitespace-pre-wrap text-[14px] leading-relaxed font-semibold">
+            <p className="text-ink-2 max-h-[640px] overflow-y-auto wrap-anywhere whitespace-pre-wrap text-[14px] leading-relaxed font-semibold">
               {doc.text}
             </p>
           </>

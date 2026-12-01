@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import type {
   Course,
   CourseDetail,
+  CourseMilestone,
   DashboardData,
   Flashcard,
   KnowledgeGap,
@@ -10,7 +11,10 @@ import type {
   LibraryDocumentCard,
   LibraryDocumentDetail,
   LibraryDocumentFilter,
+  LibraryDocumentPaging,
   LibraryDownloadResult,
+  DownloadWalletInfo,
+  LibrarySchool,
   Material,
   MaterialAnalysis,
   Profile,
@@ -18,31 +22,42 @@ import type {
   Quiz,
   QuizAttempt,
   ReviewSuggestion,
-  School,
   SessionKind,
   Subject,
   SrsRating,
   StudyPlanEntry,
+  StudyPlanInput,
+  StudyPlanTarget,
   StudySession,
   Task,
+  TaskInput,
   TutorConversation,
   TutorConversationList,
   TutorConversationTurn,
+  TutorPassage,
   XpSource,
 } from "./types";
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "./ai/schemas";
 import type { Achievement } from "./gamification";
 import { mockDataProvider } from "./mock/data";
+import type { PrivateStorageUsage } from "./private-storage";
 import { d1Env, isD1EnvPresent } from "./cloudflare/config";
 import { D1Client } from "./cloudflare/d1-client";
 import { createD1DataProvider, type D1SessionUser } from "./cloudflare/provider";
 import { hashToken, SESSION_COOKIE_NAME, SESSION_TTL_MS } from "./auth/session";
+import type { TutorSearchQuery } from "./tutor-retrieval";
 
 export interface CourseInput {
   name: string;
   goal: string;
   color: Course["color"];
-  examDate: string;
+  examDate?: string;
+  examDay?: string;
+}
+
+export interface CourseMilestoneInput {
+  name: string;
+  dueAt: string;
 }
 
 export interface MaterialInput {
@@ -59,6 +74,7 @@ export interface MaterialInput {
   /** text extraction result (upload + paste flows) */
   text?: string;
   pages?: number;
+  pdfPageStarts?: number[];
   /** non-fatal extraction failure message; records the row as status "error" */
   extractionError?: string;
 }
@@ -90,15 +106,23 @@ export interface LibraryDocumentUploadInput {
 export interface DataProvider {
   /** display name, XP, streak for the shell (topbar user chip) */
   getProfile(): Promise<Profile>;
-  getDashboard(): Promise<DashboardData>;
+  getDashboard(timeZone?: string): Promise<DashboardData>;
   /** mock-phase mutation: creates a course in memory (lost on server restart) */
   createCourse(input: CourseInput): Promise<Course>;
+  createCourseMilestone(courseId: string, input: CourseMilestoneInput): Promise<CourseMilestone | null>;
+  updateCourseMilestone(courseId: string, milestoneId: string, input: CourseMilestoneInput): Promise<CourseMilestone | null>;
+  deleteCourseMilestone(courseId: string, milestoneId: string): Promise<boolean>;
   /** mock-phase mutation: registers a material without any real upload (file bytes never leave the client) */
   createMaterial(input: MaterialInput): Promise<Material>;
   getCourses(): Promise<Course[]>;
   getCourse(id: string): Promise<CourseDetail>;
   /** omit courseId to get all materials (Materials screen) */
   getMaterials(courseId?: string): Promise<Material[]>;
+  getPrivateStorageUsage(): Promise<PrivateStorageUsage>;
+  deleteMaterial(id: string): Promise<boolean>;
+  deleteCourse(id: string): Promise<boolean>;
+  hasPendingMaterialCleanup(): Promise<boolean>;
+  retryMaterialCleanup(): Promise<boolean>;
   /** AI analysis input for one material; null when the material does not exist */
   getMaterialAnalysisInput(
     materialId: string,
@@ -118,43 +142,48 @@ export interface DataProvider {
     errorMessage?: string,
   ): Promise<void>;
   getLesson(id: string): Promise<Lesson>;
-  /** one lesson per material; null when the material has no lesson yet */
+  /** Canonical lesson IDs for the requested owned materials, loaded in one query. */
+  getLinkedLessonIds(materialIds: string[]): Promise<Record<string, string>>;
+  /** Earliest linked lesson, breaking creation-time ties by ID. */
   getLessonForMaterial(materialId: string): Promise<Lesson | null>;
-  /** inserts an AI-generated lesson under the material's course (source "ai") and returns it */
+  /** Creates the first linked lesson or returns the existing canonical lesson. */
   createLesson(materialId: string, lesson: LessonResult): Promise<Lesson>;
   /**
    * Rewrites the lesson content (AI regenerate -> source "ai", user edit ->
    * source "ai_edited"); one row-level source, no per-section overrides.
    */
-  updateLesson(lessonId: string, lesson: LessonResult, source: "ai" | "ai_edited"): Promise<void>;
+  updateLesson(lessonId: string, lesson: LessonResult, source: "ai" | "ai_edited", onlyUnedited?: boolean): Promise<boolean>;
   getDueFlashcards(courseId?: string): Promise<Flashcard[]>;
   /** every card of one lesson (any due state), for the lesson deck manager */
   getLessonFlashcards(lessonId: string): Promise<Flashcard[]>;
   /** bulk-inserts AI cards (source "ai") under the lesson's course; SRS fields take DB defaults (due immediately) */
   createFlashcards(lessonId: string, cards: FlashcardsResult["cards"]): Promise<void>;
+  createManualFlashcard(lessonId: string, card: { front: string; back: string; topic: string }): Promise<void>;
   /** rewrites one card; an "ai" card flips to "ai_edited", a "manual" card stays "manual" */
   updateFlashcard(cardId: string, data: { front: string; back: string; topic: string }): Promise<void>;
   deleteFlashcard(cardId: string): Promise<void>;
   /** deck regeneration helper: removes only the unedited "ai" cards of the lesson (user edits are kept) */
   deleteAiFlashcardsByLesson(lessonId: string): Promise<void>;
   /** mock-phase mutation: advances the in-memory SRS state of one card (lost on server restart) */
-  rateFlashcard(cardId: string, rating: SrsRating): Promise<void>;
+  rateFlashcard(cardId: string, rating: SrsRating): Promise<boolean>;
   getQuiz(id: string): Promise<Quiz>;
   /** the single quiz of one lesson; null when the lesson has no quiz yet */
   getQuizForLesson(lessonId: string): Promise<Quiz | null>;
   /** inserts an AI-generated quiz (source "ai"), assigning ids to its questions, and returns it */
   createQuiz(lessonId: string, quiz: QuizResult): Promise<Quiz>;
-  /** rewrites the questions (ids preserved on user edit) and sets the row source */
-  updateQuiz(quizId: string, questions: Quiz["questions"], source: "ai" | "ai_edited"): Promise<void>;
-  /** append-only: records one attempt (scoring computed by the caller) */
+  /** Updates questions and optionally the title, guarded by the current version. */
+  updateQuiz(quizId: string, questions: Quiz["questions"], source: Quiz["source"], expectedVersion: number, title?: string): Promise<boolean>;
+  appendQuizQuestion(quizId: string, question: Quiz["questions"][number]): Promise<boolean>;
+  /** Records a scored attempt only if the owned quiz still matches quizVersion. */
   insertQuizAttempt(input: {
     quizId: string;
+    quizVersion: number;
     courseId: string;
     scorePct: number;
     correctCount: number;
     totalCount: number;
     perQuestion: QuizAttempt["perQuestion"];
-  }): Promise<QuizAttempt>;
+  }): Promise<QuizAttempt | null>;
   /**
    * Recomputes one course's knowledge gaps from its quiz attempts (rule-based,
    * no AI): upserts one row per (course, topic) keyed on the unique
@@ -171,10 +200,16 @@ export interface DataProvider {
   setGapStatus(gapId: string, status: KnowledgeGap["status"]): Promise<void>;
   getReviewSuggestions(): Promise<ReviewSuggestion[]>;
   getTasks(): Promise<Task[]>;
-  /** mock-phase mutation: flips a task status in memory (lost on server restart) */
+  /** Creates a task (no id) or edits one in place, keeping its id, status and created_at; false when the course or task is foreign. */
+  saveTask(input: TaskInput): Promise<boolean>;
+  /** Deletes one session-owned task; false for a foreign or missing id. */
+  deleteTask(taskId: string): Promise<boolean>;
+  /** Manual completion: flips a task's status (todo/in_progress/done) for the session user. */
   setTaskStatus(taskId: string, status: Task["status"]): Promise<void>;
   getStudyPlan(): Promise<StudyPlanEntry[]>;
-  /** mock-phase mutation: flips a plan entry status in memory (lost on server restart) */
+  getStudyPlanTargets(): Promise<StudyPlanTarget[]>;
+  saveStudyPlanEntry(input: StudyPlanInput): Promise<boolean>;
+  /** Sets the status of an unlinked, manually tracked plan entry. */
   setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]): Promise<void>;
   getProgress(): Promise<ProgressData>;
   /**
@@ -183,7 +218,7 @@ export interface DataProvider {
    * derives started_at from the clamped duration (the client clock is
    * untrusted). The returned id is the award event key (see awardXp).
    */
-  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string }): Promise<StudySession>;
+  recordStudySession(input: { kind: SessionKind; elapsedMs: number; courseId?: string; lessonId?: string }): Promise<StudySession>;
   /**
    * Awards the XP rule for one study event: appends one xp_ledger row (amount
    * from the rule table) and refreshes the profiles cache columns. The
@@ -207,6 +242,8 @@ export interface DataProvider {
    * exempt — archiving is how a valuable conversation survives.
    */
   getTutorConversations(): Promise<TutorConversationList>;
+  getTutorConversation(id: string): Promise<TutorConversation | null>;
+  searchTutorPassages(courseId: string, query: TutorSearchQuery): Promise<TutorPassage[]>;
   createTutorConversation(input: {
     courseId: string | null;
     title: string;
@@ -227,10 +264,11 @@ export interface DataProvider {
    * wallet/report writes scope by user. `removed` rows never surface — every
    * library read filters status = 'published'.
    */
-  getLibraryCatalog(): Promise<{ schools: School[]; subjects: Subject[] }>;
-  getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]>;
+  getLibraryCatalog(): Promise<{ schools: LibrarySchool[]; subjects: Subject[] }>;
+  getLibraryDocuments(filter?: LibraryDocumentFilter, page?: LibraryDocumentPaging): Promise<LibraryDocumentCard[]>;
   /** Throws when the id does not exist or the document is not published. */
   getLibraryDocument(id: string): Promise<LibraryDocumentDetail>;
+  getLibraryPdfPage(id: string, page: number): Promise<ReadableStream<Uint8Array> | null>;
   /**
    * Credits-gated download. Lazily grants the wallet first (level-up bundles
    * for every level ≤ current + the current week's drip, skipped in full —
@@ -241,6 +279,12 @@ export interface DataProvider {
    * throwing; only a missing/unpublished document throws.
    */
   downloadLibraryDocument(id: string): Promise<LibraryDownloadResult>;
+  /**
+   * The wallet snapshot Account displays: runs the same idempotent lazy grant
+   * pass as the download flow (repeated reads never duplicate grants), spends
+   * nothing, and returns the balance with its level-derived guidance.
+   */
+  getDownloadWallet(): Promise<DownloadWalletInfo>;
   /** Append-only report intake: one row per user per document; repeat reports are a no-op. */
   reportLibraryDocument(id: string): Promise<void>;
   /**

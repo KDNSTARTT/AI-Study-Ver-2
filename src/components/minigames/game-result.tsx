@@ -15,11 +15,14 @@ export default function GameResult({
   total,
   attempts,
   onPlayAgain,
+  backHref = "/minigames",
 }: {
   correct: number;
   total: number;
   attempts?: number;
   onPlayAgain: () => void;
+  /** Back-to-hub link that keeps the URL's course scope. */
+  backHref?: string;
 }) {
   const t = useTranslations("minigames");
 
@@ -39,7 +42,7 @@ export default function GameResult({
         {t("xpEarned", { count: XP_PER_SESSION_KIND.minigame })}
       </span>
       <div className="mt-2 flex flex-wrap justify-center gap-2.5">
-        <Link href="/minigames" className="btn btn-secondary">
+        <Link href={backHref} className="btn btn-secondary">
           <Cards size={16} aria-hidden />
           {t("backToHub")}
         </Link>

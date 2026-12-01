@@ -98,6 +98,74 @@ describe("R2Client", () => {
     await expect(client.delete("k")).rejects.toThrowError(R2Error);
   });
 
+  it("uses one final part and checks the multipart completion response", async () => {
+    const requests: Request[] = [];
+    const responses = [
+      new Response("<InitiateMultipartUploadResult><UploadId>upload+1/abc</UploadId></InitiateMultipartUploadResult>"),
+      new Response(null, { headers: { etag: '"abcd1234"' } }),
+      new Response("<CompleteMultipartUploadResult><ETag>abcd1234-1</ETag></CompleteMultipartUploadResult>"),
+      new Response(null, { headers: { etag: '"abcd1234"' } }),
+      new Response("<Error><Code>InternalError</Code></Error>"),
+    ];
+    const client = new R2Client(ENV, async (request) => {
+      requests.push(request);
+      return responses.shift()!;
+    });
+    const key = "a/small.txt";
+    const id = await client.beginUpload(key, "text/plain");
+    expect(id).toBe("upload+1/abc");
+    await client.completeUpload(key, id, new Uint8Array([1]));
+    expect(requests.map((request) => request.method)).toEqual(["POST", "PUT", "POST"]);
+    expect(new URL(requests[0].url).searchParams.has("uploads")).toBe(true);
+    expect(requests[0].headers.get("content-type")).toBe("text/plain");
+    expect(new URL(requests[1].url).searchParams.get("uploadId")).toBe(id);
+    expect(new URL(requests[1].url).searchParams.get("partNumber")).toBe("1");
+    expect([...new Uint8Array(await requests[1].arrayBuffer())]).toEqual([1]);
+    expect(requests[2].headers.get("if-none-match")).toBe("*");
+    expect(await requests[2].text()).toContain('<ETag>"abcd1234"</ETag>');
+    await expect(client.completeUpload(key, id, new Uint8Array([1]))).rejects.toThrow("did not confirm");
+  });
+
+  it("accepts a terminal NoSuchUpload fence and rejects an ambiguous abort", async () => {
+    const sent: Request[] = [];
+    const responses = [
+      new Response(null, { status: 204 }),
+      new Response("<Error><Code>NoSuchUpload</Code></Error>", { status: 404 }),
+      new Response(null, { status: 204 }),
+      new Response("<ListPartsResult/>"),
+    ];
+    const client = new R2Client(ENV, async (request) => {
+      sent.push(request);
+      return responses.shift()!;
+    });
+    await expect(client.abortUpload("a/key", "upload-id")).resolves.toBeUndefined();
+    expect(sent.map((request) => request.method)).toEqual(["DELETE", "GET"]);
+    expect(sent.every((request) => new URL(request.url).searchParams.get("uploadId") === "upload-id")).toBe(true);
+    await expect(client.abortUpload("a/key", "upload-id")).rejects.toThrow("not confirmed closed");
+  });
+
+  it("reads exact content lengths and distinguishes a missing object from an unavailable bucket", async () => {
+    const sent: Request[] = [];
+    const responses = [
+      new Response(null, { headers: { "content-length": "31457279" } }),
+      new Response(null, { status: 404 }),
+      new Response(null),
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 503 }),
+    ];
+    const client = new R2Client(ENV, async (request) => {
+      sent.push(request);
+      return responses.shift()!;
+    });
+    await expect(client.objectSize("a/exists")).resolves.toBe(31_457_279);
+    await expect(client.objectSize("a/missing")).resolves.toBeNull();
+    expect(new URL(sent[2].url).pathname).toBe("/materials");
+    expect(sent.every((request) => request.method === "HEAD")).toBe(true);
+    await expect(client.objectSize("a/unreadable")).rejects.toThrow("bucket check");
+    await expect(client.objectSize("a/unreadable")).rejects.toThrow("503");
+  });
+
   it("presigns a GET URL with signQuery (phase 9c read path) without any transport call", async () => {
     const { requests, transport } = capturingTransport();
     const client = new R2Client(ENV, transport);
@@ -127,7 +195,7 @@ describe("R2Client", () => {
     expect(url).not.toContain("sk-secret");
   });
 
-  it("keeps the disposition out of the inline preview URL and honors a custom expiry", async () => {
+  it("keeps the disposition out of a generic signed GET and honors a custom expiry", async () => {
     const client = new R2Client(ENV, async () => {
       throw new Error("the presign path must never fetch");
     });
@@ -136,5 +204,18 @@ describe("R2Client", () => {
     const parsed = new URL(url);
     expect(parsed.searchParams.get("X-Amz-Expires")).toBe("60");
     expect(parsed.searchParams.has("response-content-disposition")).toBe(false);
+  });
+
+  it("retrieves a private preview with header signing and handles a missing image", async () => {
+    const sent: Request[] = [];
+    const client = new R2Client(ENV, async (request) => {
+      sent.push(request);
+      return sent.length === 1 ? new Response(new Uint8Array([137, 80, 78, 71])) : new Response(null, { status: 404 });
+    });
+    const image = await client.get("library-previews/pdf/v1/demo/1.png");
+    expect(await image?.bytes()).toEqual(new Uint8Array([137, 80, 78, 71]));
+    expect(new URL(sent[0].url).search).toBe("");
+    expect(sent[0].headers.get("Authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+    expect(await client.get("library-previews/pdf/v1/demo/2.png")).toBeNull();
   });
 });

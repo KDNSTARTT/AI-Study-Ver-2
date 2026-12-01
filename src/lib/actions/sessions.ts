@@ -6,7 +6,7 @@ import { getDataProvider } from "@/lib/data-provider";
 import { xpEventKey } from "@/lib/gamification";
 import type { SessionKind } from "@/lib/types";
 
-const KINDS: SessionKind[] = ["lesson", "flashcards", "quiz", "review", "minigame"];
+const KINDS: SessionKind[] = ["lesson", "review", "minigame"];
 
 /**
  * Records one client-measured study session and awards its XP (every session
@@ -18,6 +18,7 @@ export async function recordStudySessionAction(
   kind: string,
   elapsedMs: number,
   courseId?: string,
+  lessonId?: string,
 ): Promise<{ ok: boolean }> {
   const safeKind = KINDS.includes(kind as SessionKind) ? (kind as SessionKind) : null;
   const elapsed = Number(elapsedMs);
@@ -28,6 +29,9 @@ export async function recordStudySessionAction(
       kind: safeKind,
       elapsedMs: elapsed,
       courseId: courseId?.trim() || undefined,
+      ...(safeKind === "lesson" && typeof lessonId === "string" && lessonId.trim()
+        ? { lessonId: lessonId.trim() }
+        : {}),
     });
     try {
       await provider.awardXp({ source: safeKind, eventKey: xpEventKey(session.id) });
@@ -42,6 +46,7 @@ export async function recordStudySessionAction(
     return { ok: false };
   }
   revalidatePath("/progress");
+  if (safeKind === "lesson" && lessonId) revalidatePath("/plan");
   revalidatePath("/");
   return { ok: true };
 }

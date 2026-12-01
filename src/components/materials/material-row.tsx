@@ -1,5 +1,7 @@
 "use client";
 
+import DeleteContentButton from "./delete-content-button";
+
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
@@ -64,16 +66,15 @@ const SECTION_LABEL =
 export default function MaterialRow({
   material,
   courseName,
-  lessonHref,
+  lessonId,
+  lessonEntry,
   analysis,
-  canGenerateLesson,
 }: {
   material: Material;
   courseName?: string;
-  lessonHref?: string;
+  lessonId?: string;
+  lessonEntry: "course" | "materials";
   analysis?: MaterialAnalysis | null;
-  /** analyzed material without a lesson yet: shows the Generate lesson entry */
-  canGenerateLesson?: boolean;
 }) {
   const t = useTranslations("materials");
   const router = useRouter();
@@ -83,6 +84,7 @@ export default function MaterialRow({
   const [creating, startCreating] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const lessonHref = (id: string) => `/lessons/${id}?from=${lessonEntry}`;
 
   function runAnalyze() {
     if (pending) return;
@@ -110,8 +112,7 @@ export default function MaterialRow({
         );
         return;
       }
-      // generating happens from the course detail card, so back returns there
-      router.push(`/lessons/${result.lessonId}?from=course`);
+      router.push(lessonHref(result.lessonId));
     });
   }
 
@@ -156,18 +157,16 @@ export default function MaterialRow({
               </Fragment>
             ))}
           </div>
-          {material.status === "error" && material.errorMessage && (
+          {material.status === "error" && !actionError && (
             <div className="text-red mt-1 flex items-center gap-1 text-[12px] font-bold">
               <WarningCircle size={13} aria-hidden />
-              {material.errorMessage}
+              {t(material.errorMessage === "parseFail" ? "parseFail" : "aiFailed")}
             </div>
           )}
         </div>
-        {/* min-w-max: never squeeze below the buttons' own width — in a narrow
-            course-detail column the whole group wraps under the title instead. */}
-        <div className="ml-auto flex min-w-max flex-col items-end gap-1.5">
-          <div className="flex items-center gap-2">
-            {canGenerateLesson && material.status === "analyzed" && (
+        <div className="ml-auto flex max-w-full flex-col items-end gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {material.status === "analyzed" && !lessonId && (
               <button
                 type="button"
                 className={`${ANALYZE_BUTTON} ${ANALYZE_FIRST}`}
@@ -197,10 +196,10 @@ export default function MaterialRow({
                 {pending ? t("analyzing") : material.status === "pending" ? t("analyze") : t("reanalyze")}
               </button>
             )}
-            {lessonHref && (
+            {material.status === "analyzed" && lessonId && (
               <Link
-                href={lessonHref}
-                className="text-primary hover:bg-primary-soft inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12.5px] font-extrabold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
+                href={lessonHref(lessonId)}
+                className="text-primary hover:bg-primary-soft inline-flex cursor-pointer items-center gap-1 rounded-[var(--r-btn)] px-1.5 py-0.5 text-[12.5px] font-extrabold transition duration-150 active:translate-y-px focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft"
               >
                 {t("openLesson")}
                 <ArrowRight size={12} aria-hidden />
@@ -211,6 +210,7 @@ export default function MaterialRow({
             >
               {t(STATUS_LABEL_KEY[material.status])}
             </span>
+            <DeleteContentButton kind="material" id={material.id} name={material.name} />
           </div>
           {analysis && material.status === "analyzed" && (
             <button

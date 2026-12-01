@@ -126,6 +126,23 @@ vi.mock("@/lib/auth/d1-store", () => ({
       const user = storeState.users.find((u) => u.id === userId);
       if (user) user.password_hash = passwordHash;
     },
+    async applyPasswordReset(userId: string, hash: string, oldHash: string, newHash: string, now: string) {
+      const user = storeState.users.find((entry) => entry.id === userId);
+      const token = storeState.resetTokens.get(hash);
+      if (!user || user.password_hash !== oldHash || token?.userId !== userId || token.expiresAt <= now) return false;
+      user.password_hash = newHash;
+      user.email_verified = 1;
+      for (const rows of [storeState.resetTokens, storeState.sessions, storeState.otpRows]) {
+        for (const [key, record] of rows) if (record.userId === userId) rows.delete(key);
+      }
+      return true;
+    },
+    async insertIfPasswordCurrent(record: { id: string; userId: string; tokenHash: string }, passwordHash: string) {
+      const user = storeState.users.find((entry) => entry.id === record.userId);
+      if (user?.password_hash !== passwordHash || user.email_verified !== 1) return false;
+      storeState.sessions.set(record.tokenHash, { id: record.id, userId: record.userId });
+      return true;
+    },
     async findByTokenHash(tokenHash: string) {
       const record = storeState.sessions.get(tokenHash);
       if (!record) return null;
@@ -189,9 +206,15 @@ vi.mock("@/lib/auth/d1-store", () => ({
           if (row.expiresAt <= nowIso) storeState.otpRows.delete(key);
         }
       },
-      async setAttempts(id: string, attempts: number) {
+      async recordFailure(id: string, now: string, maximum: number) {
         const row = [...storeState.otpRows.values()].find((r) => r.id === id);
-        if (row) row.attempts = attempts;
+        if (!row || row.expiresAt <= now || row.attempts >= maximum) return null;
+        return ++row.attempts;
+      },
+      async consume(id: string, now: string, maximum: number) {
+        const entry = [...storeState.otpRows].find(([, row]) => row.id === id);
+        if (!entry || entry[1].expiresAt <= now || entry[1].attempts >= maximum) return false;
+        return storeState.otpRows.delete(entry[0]);
       },
     },
   }),
@@ -200,7 +223,6 @@ vi.mock("@/lib/auth/d1-store", () => ({
 import { SESSION_COOKIE_NAME } from "@/lib/auth/session";
 import { verifyPassword } from "@/lib/auth/password";
 import {
-  changePasswordAction,
   requestPasswordResetAction,
   resetPasswordAction,
   resendOtpAction,
@@ -581,48 +603,6 @@ describe("resetPasswordAction", () => {
 
     expect(result).toEqual({ ok: true });
     expect(await verifyPassword("first-password", storeState.users[0].password_hash)).toBe(true);
-  });
-});
-
-describe("changePasswordAction", () => {
-  it("changes the password with the correct current one and keeps the session", async () => {
-    await seedUser("changer@example.com", "current-password");
-    await signInAction("changer@example.com", "current-password");
-    const cookie = jar.entries.get(SESSION_COOKIE_NAME)!.value;
-
-    const result = await changePasswordAction("current-password", "next-password");
-
-    expect(result).toEqual({ ok: true });
-    expect(await verifyPassword("next-password", storeState.users[0].password_hash)).toBe(true);
-    // Unlike a reset, the current session survives a self-service change.
-    expect(storeState.sessions.has(hashToken(cookie))).toBe(true);
-  });
-
-  it("answers wrong_current_password without changing anything", async () => {
-    await seedUser("wrong-current@example.com", "current-password");
-    await signInAction("wrong-current@example.com", "current-password");
-
-    const result = await changePasswordAction("wrong", "next-password");
-
-    expect(result).toEqual({ ok: false, error: "wrong_current_password" });
-    expect(await verifyPassword("current-password", storeState.users[0].password_hash)).toBe(true);
-  });
-
-  it("answers same_password when the new password equals the current one", async () => {
-    await seedUser("same-cp@example.com", "current-password");
-    await signInAction("same-cp@example.com", "current-password");
-
-    expect(await changePasswordAction("current-password", "current-password")).toEqual({
-      ok: false,
-      error: "same_password",
-    });
-  });
-
-  it("answers generic without a session", async () => {
-    expect(await changePasswordAction("current", "next-password")).toEqual({
-      ok: false,
-      error: "generic",
-    });
   });
 });
 

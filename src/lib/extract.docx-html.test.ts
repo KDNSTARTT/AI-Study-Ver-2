@@ -5,6 +5,7 @@
 // base64 data URIs. A minimal but real DOCX zip is assembled per test.
 import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
+import { convertUploadDocxToHtml, extractUploadText } from "./upload-parser";
 
 import { convertDocxToHtml } from "./extract";
 
@@ -63,6 +64,11 @@ async function buildDocx(body: string, withImage: boolean): Promise<Uint8Array> 
 }
 
 describe("convertDocxToHtml (phase 9c preview)", () => {
+  it("extracts text and HTML from an ordinary DOCX through the upload child process", async () => {
+    const bytes = await buildDocx(paragraph("Chuỗi số và hội tụ"), false);
+    await expect(extractUploadText("docx", bytes)).resolves.toMatchObject({ text: "Chuỗi số và hội tụ" });
+    await expect(convertUploadDocxToHtml(bytes)).resolves.toContain("<p>Chuỗi số và hội tụ</p>");
+  }, 20_000);
   it("escapes HTML-looking document text: no raw tag survives into the preview", async () => {
     const bytes = await buildDocx(paragraph('<script>alert(1)</script> và <img src=x onerror=alert(2)>'), false);
 

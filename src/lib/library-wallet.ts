@@ -79,3 +79,10 @@ export function pendingDownloadGrants(level: number, weekStartIso: string): Libr
   }
   return pending;
 }
+
+export class LibraryDuplicateError extends Error {
+  constructor() {
+    super("A library document already has this file hash");
+    this.name = "LibraryDuplicateError";
+  }
+}

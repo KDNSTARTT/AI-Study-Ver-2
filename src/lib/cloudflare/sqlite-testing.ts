@@ -4,20 +4,20 @@
 // Imported by test files only; never by app code.
 import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL as NodeURL } from "node:url";
 
 import type { D1Transport } from "./d1-client";
 
 export const SCHEMA_PATH = fileURLToPath(
-  new URL("../../../cloudflare/d1/schema.sql", import.meta.url),
+  new NodeURL("../../../cloudflare/d1/schema.sql", import.meta.url),
 );
 
-export function createTestDb(): Database.Database {
+export function createTestDb(schema = readFileSync(SCHEMA_PATH, "utf8")): Database.Database {
   const db = new Database(":memory:");
   // D1 enforces foreign keys by default; mirror that so probes behave like
   // production (same setting the schema test uses).
   db.pragma("foreign_keys = on");
-  db.exec(readFileSync(SCHEMA_PATH, "utf8"));
+  db.exec(schema);
   return db;
 }
 
@@ -34,20 +34,21 @@ export const D1_MAX_BOUND_PARAMS = 100;
 
 export function sqliteTransport(db: Database.Database): D1Transport {
   return async (_url, init) => {
-    const { sql, params } = JSON.parse(String(init.body)) as D1RequestBody;
+    const body = JSON.parse(String(init.body)) as D1RequestBody | { batch: D1RequestBody[] };
     // Real D1 (verified live 2026-10-25) answers a failing statement with
     // HTTP 400 + the standard envelope; mirror that so provider tests
     // exercise the same D1Error path production hits.
     try {
-      if (params.length > D1_MAX_BOUND_PARAMS) {
-        throw new Error(
-          `too many SQL variables at offset ${D1_MAX_BOUND_PARAMS}: SQLITE_ERROR`,
-        );
-      }
-      const statement = db.prepare(sql);
-      const results = statement.reader
-        ? statement.all(...(params as never[]))
-        : (statement.run(...(params as never[])), []);
+      const execute = ({ sql, params }: D1RequestBody) => {
+        if (params.length > D1_MAX_BOUND_PARAMS) {
+          throw new Error(`too many SQL variables at offset ${D1_MAX_BOUND_PARAMS}: SQLITE_ERROR`);
+        }
+        const statement = db.prepare(sql);
+        return statement.reader ? statement.all(...(params as never[])) : (statement.run(...(params as never[])), []);
+      };
+      const results = "batch" in body
+        ? db.transaction(() => body.batch.map(execute))()
+        : [execute(body)];
       return okEnvelope(results);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -64,10 +65,10 @@ export function sqliteTransport(db: Database.Database): D1Transport {
   };
 }
 
-function okEnvelope(results: unknown[]): Response {
+function okEnvelope(results: unknown[][]): Response {
   return new Response(
     JSON.stringify({
-      result: [{ results, success: true, meta: {} }],
+      result: results.map((rows) => ({ results: rows, success: true, meta: {} })),
       success: true,
       errors: [],
       messages: [],

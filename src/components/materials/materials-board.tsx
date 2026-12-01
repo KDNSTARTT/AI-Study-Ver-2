@@ -20,10 +20,12 @@ export default function MaterialsBoard({
   materials,
   courses,
   analyses,
+  lessonIds,
 }: {
   materials: Material[];
   courses: Course[];
   analyses: Record<string, MaterialAnalysis>;
+  lessonIds: Record<string, string>;
 }) {
   const t = useTranslations("materials");
   const [filter, setFilter] = useState<string | null>(null);
@@ -92,6 +94,8 @@ export default function MaterialsBoard({
                 material={material}
                 courseName={courseName(material.courseId)}
                 analysis={analyses[material.id]}
+                lessonId={lessonIds[material.id]}
+                lessonEntry="materials"
               />
             ))}
           </div>

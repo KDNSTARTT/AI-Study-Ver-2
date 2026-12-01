@@ -13,6 +13,8 @@ export interface FocusCourse {
   name: string;
   code?: string;
   examDate?: string;
+  examName?: string;
+  examDays?: number;
 }
 
 export interface FocusTask {
@@ -116,9 +118,7 @@ function buildCandidates(input: FocusInput): { list: Candidate[]; dueTotal: numb
   }
 
   // Nearest exam inside the 30-day window.
-  const exams = input.courses
-    .filter((c) => c.examDate)
-    .map((c) => ({ ...c, days: daysBetween(input.now, c.examDate!) }))
+  const exams = upcomingExams(input)
     .filter((c) => c.days >= 0 && c.days <= EXAM_WINDOW_DAYS)
     .sort((a, b) => a.days - b.days);
   const exam = exams[0];
@@ -126,7 +126,7 @@ function buildCandidates(input: FocusInput): { list: Candidate[]; dueTotal: numb
     list.push({
       key: "examPrep",
       score: 50 + ((EXAM_WINDOW_DAYS - exam.days) / EXAM_WINDOW_DAYS) * 20,
-      values: { target: exam.code ?? exam.name, count: exam.days },
+      values: { target: exam.examName ?? exam.code ?? exam.name, count: exam.days },
       href: `/courses/${exam.id}`,
     });
   }
@@ -163,6 +163,14 @@ function buildCandidates(input: FocusInput): { list: Candidate[]; dueTotal: numb
   return { list, dueTotal };
 }
 
+function upcomingExams(input: FocusInput) {
+  return input.courses.flatMap((course) => {
+    const { examDate } = course;
+    if (!examDate || Date.parse(examDate) <= input.now.getTime()) return [];
+    return [{ ...course, examDate, days: course.examDays ?? daysBetween(input.now, examDate) }];
+  }).sort((a, b) => Date.parse(a.examDate) - Date.parse(b.examDate));
+}
+
 function buildStats(input: FocusInput, dueTotal: number): FocusStat[] {
   const stats: FocusStat[] = [];
   if (input.lastAttemptPct === null) {
@@ -175,15 +183,11 @@ function buildStats(input: FocusInput, dueTotal: number): FocusStat[] {
     });
   }
   stats.push({ key: "dueCards", values: { count: dueTotal } });
-  // The stat keeps the pre-scoring behavior: nearest coded exam regardless of
-  // the action window.
-  const [nextExam] = input.courses
-    .filter((c) => c.code && c.examDate)
-    .sort((a, b) => (a.examDate ?? "").localeCompare(b.examDate ?? ""));
+  const [nextExam] = upcomingExams(input);
   if (nextExam) {
     stats.push({
       key: "nextExam",
-      values: { code: nextExam.code!, count: daysBetween(input.now, nextExam.examDate!) },
+      values: { code: nextExam.examName ?? nextExam.code ?? nextExam.name, count: nextExam.days },
       warn: true,
     });
   }

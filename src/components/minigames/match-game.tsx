@@ -13,7 +13,13 @@ import { MATCH_MIN_PAIRS, buildMatchRound, createRng, type MatchRound } from "@/
  * renders from a state-held seed, so the shuffle is identical on server and
  * client and "play again" just bumps the seed.
  */
-export default function MatchGame({ cards }: { cards: { front: string; back: string }[] }) {
+export default function MatchGame({
+  cards,
+  backHref,
+}: {
+  cards: { front: string; back: string }[];
+  backHref?: string;
+}) {
   const t = useTranslations("minigames");
   const [seed, setSeed] = useState(0);
   const [matched, setMatched] = useState<string[]>([]);
@@ -129,6 +135,7 @@ export default function MatchGame({ cards }: { cards: { front: string; back: str
           total={round.pairs.length}
           attempts={attempts}
           onPlayAgain={rebuild}
+          backHref={backHref}
         />
       ) : (
         <p className="text-muted text-[12px] font-semibold">{t("attempts", { count: attempts })}</p>

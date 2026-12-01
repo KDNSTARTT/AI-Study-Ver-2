@@ -5,15 +5,18 @@ import type { D1Env } from "./config";
 // reference (2026-10-25): the /query endpoint accepts `{sql, params}` where
 // `sql` may contain several semicolon-joined statements executed as a batch,
 // and a separate `batch: [{sql, params}]` form exists for distinct statements;
-// a single `params` array binds to the single-statement form. This client
-// therefore sends exactly one statement per request with its own bound params,
-// and nothing here relies on multi-statement or batch semantics. A SQL
+// a single `params` array binds to the single-statement form. A SQL
 // execution error arrives as a non-ok HTTP status carrying the standard
 // envelope (verified live 2026-10-25: HTTP 400); the docs also allow an
 // HTTP 200 envelope with `success: false`, so both map to the one D1Error
 // type, with the API's errors[].message surfaced in the Error message.
 
 export type D1Transport = (url: string, init: RequestInit) => Promise<Response>;
+
+export interface D1Statement {
+  sql: string;
+  params: readonly unknown[];
+}
 
 export class D1Error extends Error {
   readonly status?: number;
@@ -69,6 +72,19 @@ export class D1Client {
     sql: string,
     params: readonly unknown[] = [],
   ): Promise<T[]> {
+    const result = await this.execute({ sql, params });
+    return (result[0]?.results as T[] | undefined) ?? [];
+  }
+
+  async batch(statements: readonly D1Statement[]): Promise<unknown[][]> {
+    const result = await this.execute({ batch: statements });
+    if (result.length !== statements.length || result.some((entry) => entry.success === false)) {
+      throw new D1Error("D1 returned an incomplete or failed batch result");
+    }
+    return result.map((entry) => entry.results ?? []);
+  }
+
+  private async execute(body: D1Statement | { batch: readonly D1Statement[] }) {
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.env.accountId}/d1/database/${this.env.databaseId}/query`;
 
     let response: Response;
@@ -79,7 +95,7 @@ export class D1Client {
           Authorization: `Bearer ${this.env.apiToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ sql, params: [...params] }),
+        body: JSON.stringify(body),
       });
     } catch (cause) {
       throw new D1Error("D1 request failed before a response was received", {
@@ -116,6 +132,6 @@ export class D1Client {
       );
     }
 
-    return (payload.result?.[0]?.results as T[] | undefined) ?? [];
+    return payload.result ?? [];
   }
 }

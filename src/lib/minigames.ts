@@ -7,6 +7,12 @@ import type { QuizQuestion } from "./types";
  * XP through the same award path as everything else.
  */
 
+/** `?course=a&course=b` arrives as an array — the first value wins. */
+export function firstCourseParam(value?: string | string[]): string | undefined {
+  const first = Array.isArray(value) ? value[0] : value;
+  return first?.trim() || undefined;
+}
+
 /**
  * Seeded rng (mulberry32): game screens render their round with a state-held
  * seed, so server and client render the identical shuffle and "play again"

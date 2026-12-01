@@ -57,7 +57,7 @@ export default async function QuizPage({ params }: { params: Promise<{ id: strin
         </h1>
       </header>
 
-      <QuizRunner quiz={quiz} />
+      <QuizRunner key={`${quiz.id}:${quiz.version}`} quiz={quiz} />
     </div>
   );
 }

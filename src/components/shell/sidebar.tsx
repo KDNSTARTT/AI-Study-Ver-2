@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import type { ComponentType } from "react";
 import {
@@ -109,11 +109,14 @@ function NavGroup({
   items,
   labelPrefix,
   activeHref,
+  hrefOverrides,
 }: {
   label: string;
   items: NavItem[];
   labelPrefix: string;
   activeHref: string | null;
+  /** Base href → rendered href, e.g. carrying the Mini games course scope. */
+  hrefOverrides?: Record<string, string>;
 }) {
   const t = useTranslations("nav");
   return (
@@ -126,7 +129,7 @@ function NavGroup({
         return (
           <Link
             key={`${labelPrefix}-${href}`}
-            href={href}
+            href={hrefOverrides?.[href] ?? href}
             aria-current={active ? "page" : undefined}
             className={`flex cursor-pointer items-center gap-[11px] rounded-[var(--r-btn)] px-3 py-[9px] text-[13.5px] font-bold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft ${
               active
@@ -187,7 +190,16 @@ export default function Sidebar({
   const tShell = useTranslations("shell");
   const tCommon = useTranslations("common");
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const activeHref = activeNavHref(pathname, [...STUDY_ITEMS, ...TRACKING_ITEMS].map((i) => i.href));
+  // Returning to Mini games from inside the games keeps the chosen course
+  // scope; from anywhere else the hub opens with its default (All courses).
+  const minigamesHref = pathname.startsWith("/minigames")
+    ? (() => {
+        const course = searchParams.get("course");
+        return course ? `/minigames?course=${encodeURIComponent(course)}` : "/minigames";
+      })()
+    : "/minigames";
   const initials = name
     .split(" ")
     .map((w) => w[0])
@@ -282,6 +294,7 @@ export default function Sidebar({
           items={STUDY_ITEMS}
           labelPrefix="study"
           activeHref={activeHref}
+          hrefOverrides={{ "/minigames": minigamesHref }}
         />
         <NavGroup
           label={t("groupTracking")}

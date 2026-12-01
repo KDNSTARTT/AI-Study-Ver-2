@@ -6,6 +6,7 @@ import type { DataProvider, LibraryDocumentUploadInput } from "../data-provider"
 import type { AnalysisResult, FlashcardsResult, LessonResult, QuizResult } from "../ai/schemas";
 import { deriveGaps } from "../gaps";
 import { scoreFocus } from "../focus";
+import { DASHBOARD_DEADLINE_WINDOW_DAYS, courseTimeZone, dashboardSchedule } from "../milestones";
 import {
   XP_PER_SESSION_KIND,
   XP_PER_SOURCE,
@@ -22,8 +23,12 @@ import {
   pendingDownloadGrants,
   weeklyDripFor,
 } from "../library-wallet";
-import { minutesFromElapsed } from "../sessions";
-import { LIBRARY_UPLOAD_DAILY_CAP, TUTOR_CONVERSATION_CAP } from "../constants";
+import { daysUntil as daysLeft } from "../dates";
+import { docxExcerpt, textExcerpt } from "../library-excerpt";
+import { LESSON_READ_MIN_MS, minutesFromElapsed } from "../sessions";
+import { studyPlanDay } from "../study-plan";
+import { LIBRARY_UPLOAD_DAILY_CAP, MAX_MATERIAL_BYTES, MAX_PRIVATE_STORAGE_BYTES, QUIZ_QUESTION_LIMIT, TUTOR_CONVERSATION_CAP } from "../constants";
+import { PrivateStorageError } from "../private-storage";
 import type {
   Course,
   DashboardData,
@@ -35,6 +40,7 @@ import type {
   LibraryDocumentCard,
   LibraryDocumentDetail,
   LibraryDocumentFilter,
+  LibraryDocumentPaging,
   LibraryDownloadResult,
   Material,
   MaterialAnalysis,
@@ -48,8 +54,11 @@ import type {
   Subject,
   SrsRating,
   StudyPlanEntry,
+  StudyPlanInput,
+  StudyPlanTarget,
   StudySession,
   Task,
+  TaskInput,
   TutorConversation,
   TutorConversationList,
   TutorConversationTurn,
@@ -79,7 +88,7 @@ const courses: Course[] = [
     code: "MI2021",
     color: "primary",
     goal: "Điểm A (8.5 trở lên)",
-    examDate: isoDate(5),
+    milestones: [{ id: "exam-calc2", name: null, dueAt: isoDate(5) }],
     description: "Chuỗi số, hàm nhiều biến, tích phân bội và ứng dụng.",
   },
   {
@@ -88,7 +97,7 @@ const courses: Course[] = [
     code: "IT3100",
     color: "amber",
     goal: "Hoàn thành 80% bài tập",
-    examDate: isoDate(12),
+    milestones: [{ id: "exam-dsa", name: null, dueAt: isoDate(12) }],
     description: "Danh sách, cây, đồ thị, chiến lược thiết kế thuật toán.",
   },
   {
@@ -97,7 +106,7 @@ const courses: Course[] = [
     code: "SS1013",
     color: "green",
     goal: "Đạt 65% trở lên",
-    examDate: isoDate(21),
+    milestones: [{ id: "exam-marx", name: null, dueAt: isoDate(21) }],
     description: "Chủ nghĩa duy vật biện chứng và duy vật lịch sử.",
   },
   {
@@ -106,7 +115,7 @@ const courses: Course[] = [
     code: "MI2020",
     color: "primary",
     goal: "Không rớt giữa kỳ",
-    examDate: isoDate(9),
+    milestones: [{ id: "exam-prob", name: null, dueAt: isoDate(9) }],
     description: "Biến ngẫu nhiên, phân phối, ước lượng và kiểm định.",
   },
 ];
@@ -683,6 +692,7 @@ const flashcards: Flashcard[] = [
 const quizzes: Quiz[] = [
   {
     id: "quiz-c1-ch1",
+    version: 0,
     courseId: "course-calc2",
     lessonId: "lesson-c1-ch1",
     title: "Kiểm tra: Chuỗi số",
@@ -742,6 +752,7 @@ const quizzes: Quiz[] = [
   },
   {
     id: "quiz-c2-graph",
+    version: 0,
     courseId: "course-dsa",
     lessonId: "lesson-c2-graph",
     title: "Kiểm tra: Đồ thị và duyệt",
@@ -1039,20 +1050,17 @@ function derivedProfile(): Profile {
 
 // ---------- Provider ----------
 
-function daysLeft(iso: string): number {
-  const due = new Date(iso);
-  const now = new Date();
-  due.setHours(0, 0, 0, 0);
-  now.setHours(0, 0, 0, 0);
-  return Math.round((due.getTime() - now.getTime()) / 86_400_000);
-}
-
 function courseName(courseId: string): string {
   return courses.find((c) => c.id === courseId)?.name ?? courseId;
 }
 
 let userCourseCount = 0;
 let userMaterialCount = 0;
+const privateFileSizes = new Map<string, number>();
+
+function privateBytesUsed(): number {
+  return [...privateFileSizes.values()].reduce((total, bytes) => total + bytes, 0);
+}
 let userLessonCount = 0;
 let userCardCount = 0;
 let userQuizCount = 0;
@@ -1149,27 +1157,125 @@ const ACCURACY_BY_COURSE: Record<string, number | null> = {
   "course-prob": null,
 };
 
+const DEMO_MASTERY = new Map([
+  ["course-calc2", 72],
+  ["course-dsa", 48],
+  ["course-marx", 31],
+  ["course-prob", 55],
+]);
+
+function demoCourseProgress() {
+  return courses.flatMap(({ id, name, color }) => {
+    const percent = DEMO_MASTERY.get(id);
+    return percent === undefined ? [] : [{ courseId: id, name, color, percent }];
+  });
+}
+
+function removeMatching<T>(rows: T[], matches: (row: T) => boolean) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (matches(rows[i])) rows.splice(i, 1);
+  }
+}
+
+function removeMockMaterial(id: string) {
+  if (!materials.some((material) => material.id === id)) return false;
+  const linked = new Set(lessons.filter((lesson) => lesson.materialId === id).map((lesson) => lesson.id));
+  const linkedQuizzes = new Set(quizzes.filter((quiz) => quiz.lessonId && linked.has(quiz.lessonId)).map((quiz) => quiz.id));
+  for (const entry of studyPlan) {
+    if (entry.targetId && (entry.activity === "quiz" ? linkedQuizzes : linked).has(entry.targetId)) {
+      entry.targetId = undefined;
+    }
+  }
+  removeMatching(flashcards, (row) => Boolean(row.lessonId && linked.has(row.lessonId)));
+  removeMatching(quizzes, (row) => Boolean(row.lessonId && linked.has(row.lessonId)));
+  removeMatching(lessons, (row) => linked.has(row.id));
+  removeMatching(materials, (row) => row.id === id);
+  analyses.delete(id);
+  privateFileSizes.delete(id);
+  return true;
+}
+
+function findLinkedLesson(materialId: string): Lesson | null {
+  return lessons
+    .filter((lesson) => lesson.materialId === materialId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0] ?? null;
+}
+
+function mockPlanTargets(): StudyPlanTarget[] {
+  return [
+    ...lessons.map(({ id, courseId, title }) => ({ id, courseId, title, activity: "lesson" as const })),
+    ...lessons.filter((lesson) => flashcards.some((card) => card.lessonId === lesson.id))
+      .map(({ id, courseId, title }) => ({ id, courseId, title, activity: "flashcards" as const })),
+    ...quizzes.map(({ id, courseId, title }) => ({ id, courseId, title, activity: "quiz" as const })),
+  ];
+}
+
+function completeMockPlan(activity: StudyPlanTarget["activity"], courseId: string, targetId: string) {
+  const today = studyPlanDay(new Date());
+  const entry = studyPlan.filter((item) =>
+    item.courseId === courseId && item.activity === activity && item.targetId === targetId
+    && item.status !== "done" && (item.calendarDay ?? studyPlanDay(new Date(item.date))) <= today,
+  ).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id))[0];
+  if (!entry) return false;
+  entry.status = "done";
+  entry.completedAutomatically = true;
+  return true;
+}
+
 export const mockDataProvider: DataProvider = {
   async getProfile() {
     return derivedProfile();
   },
 
   async createCourse(input) {
+    const id = `course-user-${++userCourseCount}`;
     const course: Course = {
-      id: `course-user-${++userCourseCount}`,
+      id,
       name: input.name,
       color: input.color,
       goal: input.goal,
-      examDate: input.examDate,
+      milestones: input.examDate
+        ? [{ id: crypto.randomUUID(), name: null, dueAt: input.examDate, calendarDay: input.examDay }]
+        : [],
       description: "Môn học do bạn tạo.",
     };
     courses.unshift(course);
     return course;
   },
 
+  async createCourseMilestone(courseId, input) {
+    const course = courses.find(({ id }) => id === courseId);
+    if (!course) return null;
+    const milestone = { ...input, id: crypto.randomUUID() };
+    course.milestones.push(milestone);
+    return milestone;
+  },
+
+  async updateCourseMilestone(courseId, milestoneId, input) {
+    const course = courses.find(({ id }) => id === courseId);
+    const index = course?.milestones.findIndex(({ id }) => id === milestoneId) ?? -1;
+    if (!course || index < 0) return null;
+    const milestone = { ...input, id: milestoneId };
+    course.milestones[index] = milestone;
+    return milestone;
+  },
+
+  async deleteCourseMilestone(courseId, milestoneId) {
+    const course = courses.find(({ id }) => id === courseId);
+    const index = course?.milestones.findIndex(({ id }) => id === milestoneId) ?? -1;
+    if (!course || index < 0) return false;
+    course.milestones.splice(index, 1);
+    return true;
+  },
+
   async createMaterial(input) {
     // short fake processing delay so the pending state is visible
     await new Promise((resolve) => setTimeout(resolve, 900));
+    const bytes = input.type !== "paste" && !input.extractionError ? input.fileBytes?.byteLength : undefined;
+    if (bytes !== undefined) {
+      if (bytes === 0 || bytes > MAX_MATERIAL_BYTES) throw new PrivateStorageError("fileTooLarge");
+      if (privateBytesUsed() + bytes > MAX_PRIVATE_STORAGE_BYTES) throw new PrivateStorageError("storageLimit");
+    }
     const material: Material = {
       id: `mat-user-${++userMaterialCount}`,
       courseId: input.courseId,
@@ -1185,12 +1291,15 @@ export const mockDataProvider: DataProvider = {
           }),
       uploadedAt: new Date().toISOString(),
     };
+    if (bytes !== undefined) privateFileSizes.set(material.id, bytes);
     materials.unshift(material);
     return material;
   },
 
-  async getDashboard(): Promise<DashboardData> {
+  async getDashboard(timeZone): Promise<DashboardData> {
     const profile = derivedProfile();
+    const now = new Date();
+    const schedule = dashboardSchedule(courses, now, courseTimeZone(timeZone));
     const deadlines = [
       ...tasks
         .filter((t) => t.status !== "done" && daysLeft(t.deadline) >= 0)
@@ -1203,19 +1312,9 @@ export const mockDataProvider: DataProvider = {
           dueAt: t.deadline,
           daysLeft: daysLeft(t.deadline),
         })),
-      ...courses
-        .filter((c) => c.code)
-        .map((c) => ({
-        id: `exam-${c.id}`,
-        kind: "exam" as const,
-        title: c.name,
-        courseId: c.id,
-        courseName: c.name,
-        courseCode: c.code,
-        dueAt: c.examDate,
-        daysLeft: daysLeft(c.examDate),
-      })),
+      ...schedule.deadlines,
     ]
+      .filter(({ daysLeft }) => daysLeft <= DASHBOARD_DEADLINE_WINDOW_DAYS)
       .sort((a, b) => a.daysLeft - b.daysLeft)
       .slice(0, 4);
 
@@ -1240,8 +1339,8 @@ export const mockDataProvider: DataProvider = {
       }
     }
     const todayFocus = scoreFocus({
-      now: new Date(),
-      courses: courses.map((c) => ({ id: c.id, name: c.name, code: c.code, examDate: c.examDate })),
+      now,
+      courses: schedule.focusCourses,
       tasks,
       planEntries: thisWeek,
       gaps: knowledgeGaps,
@@ -1253,13 +1352,9 @@ export const mockDataProvider: DataProvider = {
     return {
       todayFocus,
       deadlines,
+      nextMilestoneAt: schedule.nextDueAt,
       weeklyHours,
-      courseProgress: [
-        { courseId: "course-calc2", name: courses[0].name, color: "primary", percent: 72 },
-        { courseId: "course-dsa", name: courses[1].name, color: "amber", percent: 48 },
-        { courseId: "course-marx", name: courses[2].name, color: "green", percent: 31 },
-        { courseId: "course-prob", name: courses[3].name, color: "primary", percent: 55 },
-      ],
+      courseProgress: demoCourseProgress(),
       completion: { pct: completionPct, doneHours, plannedHours },
       streak: { current: profile.streakCurrent, longest: profile.streakLongest },
       xp: { total: profile.xp, thisWeek: profile.xpThisWeek },
@@ -1323,19 +1418,56 @@ export const mockDataProvider: DataProvider = {
     return courseId ? materials.filter((m) => m.courseId === courseId) : materials;
   },
 
+  async deleteMaterial(id) { return removeMockMaterial(id); },
+
+  async deleteCourse(id) {
+    if (!courses.some((course) => course.id === id)) return false;
+    for (const material of materials.filter((row) => row.courseId === id)) removeMockMaterial(material.id);
+    removeMatching(courses, (row) => row.id === id);
+    removeMatching(flashcards, (row) => row.courseId === id);
+    removeMatching(quizzes, (row) => row.courseId === id);
+    removeMatching(knowledgeGaps, (row) => row.courseId === id);
+    for (const task of tasks) if (task.courseId === id) task.courseId = undefined;
+    for (const entry of studyPlan) if (entry.courseId === id) {
+      entry.courseId = undefined;
+      entry.targetId = undefined;
+    }
+    for (const conversation of tutorConversations) {
+      if (conversation.courseId === id) {
+        conversation.courseId = null;
+        conversation.readOnly = true;
+        conversation.archivedAt ??= new Date().toISOString();
+      }
+    }
+    return true;
+  },
+
+  async hasPendingMaterialCleanup() { return false; },
+  async getPrivateStorageUsage() { return { bytes: privateBytesUsed(), pendingReconciliation: false }; },
+  async retryMaterialCleanup() { return true; },
+
   async getLesson(id: string) {
     const lesson = lessons.find((l) => l.id === id);
     if (!lesson) throw new Error(`Lesson not found: ${id}`);
     return lesson;
   },
 
+  async getLinkedLessonIds(materialIds) {
+    return Object.fromEntries(materialIds.flatMap((materialId) => {
+      const lesson = findLinkedLesson(materialId);
+      return lesson ? [[materialId, lesson.id]] : [];
+    }));
+  },
+
   async getLessonForMaterial(materialId: string): Promise<Lesson | null> {
-    return lessons.find((l) => l.materialId === materialId) ?? null;
+    return findLinkedLesson(materialId);
   },
 
   async createLesson(materialId: string, lesson: LessonResult): Promise<Lesson> {
     const material = materials.find((m) => m.id === materialId);
     if (!material) throw new Error(`Material not found: ${materialId}`);
+    const existing = findLinkedLesson(materialId);
+    if (existing) return existing;
     const created: Lesson = {
       id: `lesson-user-${++userLessonCount}`,
       courseId: material.courseId,
@@ -1356,14 +1488,16 @@ export const mockDataProvider: DataProvider = {
     lessonId: string,
     lesson: LessonResult,
     source: "ai" | "ai_edited",
-  ): Promise<void> {
+    onlyUnedited = false,
+  ): Promise<boolean> {
     const existing = lessons.find((l) => l.id === lessonId);
-    if (!existing) throw new Error(`Lesson not found: ${lessonId}`);
+    if (!existing || (onlyUnedited && existing.source !== "ai")) return false;
     existing.title = lesson.title;
     existing.summary = lesson.summary;
     existing.estimatedMinutes = lesson.estimatedMinutes;
     existing.sections = lesson.sections;
     existing.source = source;
+    return true;
   },
 
   async getDueFlashcards(courseId?: string) {
@@ -1395,6 +1529,19 @@ export const mockDataProvider: DataProvider = {
     );
   },
 
+  async createManualFlashcard(lessonId, card) {
+    const lesson = lessons.find((item) => item.id === lessonId);
+    if (!lesson) throw new Error(`Lesson not found: ${lessonId}`);
+    flashcards.unshift({
+      ...card,
+      id: `card-user-${++userCardCount}`,
+      courseId: lesson.courseId,
+      lessonId,
+      source: "manual",
+      srs: { ease: 2.5, intervalDays: 0, dueAt: new Date().toISOString(), reps: 0, lapses: 0 },
+    });
+  },
+
   async updateFlashcard(
     cardId: string,
     data: { front: string; back: string; topic: string },
@@ -1422,8 +1569,10 @@ export const mockDataProvider: DataProvider = {
 
   async rateFlashcard(cardId: string, rating: SrsRating) {
     const card = flashcards.find((f) => f.id === cardId);
-    if (!card) return;
+    if (!card) return false;
     const srs = card.srs;
+    const ratedAt = new Date().toISOString();
+    const wasDue = srs.dueAt <= ratedAt;
     if (rating === "again") {
       srs.lapses += 1;
       srs.ease = Math.max(1.3, srs.ease - 0.2);
@@ -1442,6 +1591,9 @@ export const mockDataProvider: DataProvider = {
       srs.dueAt = isoDate(srs.intervalDays);
     }
     srs.reps += 1;
+    return Boolean(card.lessonId && wasDue && rating !== "again"
+      && !flashcards.some((item) => item.lessonId === card.lessonId && item.srs.dueAt <= ratedAt)
+      && completeMockPlan("flashcards", card.courseId, card.lessonId));
   },
 
   async getQuiz(id: string) {
@@ -1458,6 +1610,7 @@ export const mockDataProvider: DataProvider = {
     const lesson = lessons.find((l) => l.id === lessonId);
     if (!lesson) throw new Error(`Lesson not found: ${lessonId}`);
     const created: Quiz = {
+      version: 0,
       id: `quiz-user-${++userQuizCount}`,
       courseId: lesson.courseId,
       lessonId,
@@ -1472,22 +1625,39 @@ export const mockDataProvider: DataProvider = {
   async updateQuiz(
     quizId: string,
     questions: Quiz["questions"],
-    source: "ai" | "ai_edited",
-  ): Promise<void> {
-    const existing = quizzes.find((q) => q.id === quizId);
-    if (!existing) throw new Error(`Quiz not found: ${quizId}`);
-    existing.questions = questions;
-    existing.source = source;
+    source: Quiz["source"],
+    expectedVersion: number,
+    title?: string,
+  ): Promise<boolean> {
+    const index = quizzes.findIndex((quiz) => quiz.id === quizId);
+    const existing = quizzes[index];
+    if (!existing || existing.version !== expectedVersion) return false;
+    quizzes[index] = { ...existing, questions, source, title: title ?? existing.title, version: existing.version + 1 };
+    return true;
+  },
+
+  async appendQuizQuestion(quizId, question) {
+    const current = quizzes.find((quiz) => quiz.id === quizId);
+    if (!current || current.questions.length >= QUIZ_QUESTION_LIMIT) return false;
+    return this.updateQuiz(
+      quizId,
+      [...current.questions, question],
+      current.source === "ai" ? "ai_edited" : current.source,
+      current.version,
+    );
   },
 
   async insertQuizAttempt(input: {
     quizId: string;
+    quizVersion: number;
     courseId: string;
     scorePct: number;
     correctCount: number;
     totalCount: number;
     perQuestion: QuizAttempt["perQuestion"];
-  }): Promise<QuizAttempt> {
+  }): Promise<QuizAttempt | null> {
+    const quiz = quizzes.find((item) => item.id === input.quizId);
+    if (!quiz || quiz.version !== input.quizVersion || quiz.courseId !== input.courseId) return null;
     const attempt: QuizAttempt = {
       id: `attempt-user-${++userQuizCount}`,
       quizId: input.quizId,
@@ -1499,6 +1669,7 @@ export const mockDataProvider: DataProvider = {
       completedAt: new Date().toISOString(),
     };
     userQuizAttempts.push(attempt);
+    completeMockPlan("quiz", quiz.courseId, quiz.id);
     return attempt;
   },
 
@@ -1541,6 +1712,7 @@ export const mockDataProvider: DataProvider = {
     kind: SessionKind;
     elapsedMs: number;
     courseId?: string;
+    lessonId?: string;
   }): Promise<StudySession> {
     const minutes = minutesFromElapsed(input.elapsedMs);
     const session: StudySession = {
@@ -1551,6 +1723,10 @@ export const mockDataProvider: DataProvider = {
       minutes,
     };
     studySessions.push(session);
+    if (input.kind === "lesson" && input.lessonId && input.courseId && input.elapsedMs >= LESSON_READ_MIN_MS
+      && lessons.some((lesson) => lesson.id === input.lessonId && lesson.courseId === input.courseId)) {
+      completeMockPlan("lesson", input.courseId, input.lessonId);
+    }
     return session;
   },
 
@@ -1617,6 +1793,33 @@ export const mockDataProvider: DataProvider = {
     return tasks;
   },
 
+  async saveTask(input: TaskInput) {
+    if (input.courseId && !courses.some((course) => course.id === input.courseId)) return false;
+    const fields = {
+      courseId: input.courseId || undefined,
+      title: input.title,
+      deadline: input.deadline,
+      priority: input.priority,
+      difficulty: input.difficulty,
+      estimatedMinutes: input.estimatedMinutes,
+    };
+    if (input.id) {
+      const task = tasks.find((t) => t.id === input.id);
+      if (!task) return false;
+      Object.assign(task, fields);
+      return true;
+    }
+    tasks.push({ ...fields, id: crypto.randomUUID(), status: "todo" });
+    return true;
+  },
+
+  async deleteTask(taskId: string) {
+    const index = tasks.findIndex((task) => task.id === taskId);
+    if (index === -1) return false;
+    tasks.splice(index, 1);
+    return true;
+  },
+
   async setTaskStatus(taskId: string, status: Task["status"]) {
     const task = tasks.find((t) => t.id === taskId);
     if (task) task.status = status;
@@ -1626,9 +1829,32 @@ export const mockDataProvider: DataProvider = {
     return studyPlan;
   },
 
+  async getStudyPlanTargets() {
+    return mockPlanTargets();
+  },
+
+  async saveStudyPlanEntry(input: StudyPlanInput) {
+    if (input.courseId && !courses.some((course) => course.id === input.courseId)) return false;
+    if (input.targetId && !mockPlanTargets().some((target) =>
+      target.id === input.targetId && target.activity === input.activity && target.courseId === input.courseId,
+    )) return false;
+    const { id, date, ...fields } = input;
+    const [year, month, day] = date.split("-").map(Number);
+    const values = { ...fields, date: new Date(year, month - 1, day).toISOString(), calendarDay: date };
+    if (id) {
+      const entry = studyPlan.find((item) => item.id === id && item.status !== "done");
+      if (!entry) return false;
+      if ((entry.calendarDay ?? studyPlanDay(new Date(entry.date))) !== date) entry.status = "planned";
+      Object.assign(entry, values, { courseId: input.courseId, targetId: input.targetId });
+    } else {
+      studyPlan.push({ ...values, id: crypto.randomUUID(), status: "planned" });
+    }
+    return true;
+  },
+
   async setPlanEntryStatus(entryId: string, status: StudyPlanEntry["status"]) {
     const entry = studyPlan.find((p) => p.id === entryId);
-    if (entry) entry.status = status;
+    if (entry && !entry.targetId && !entry.completedAutomatically) entry.status = status;
   },
 
   async getProgress(): Promise<ProgressData> {
@@ -1649,12 +1875,7 @@ export const mockDataProvider: DataProvider = {
         { label: "Tuần 4", pct: 42 },
         { label: "Tuần 5", pct: 47 },
       ],
-      courseMastery: [
-        { courseId: "course-calc2", name: courses[0].name, color: "primary", percent: 72 },
-        { courseId: "course-dsa", name: courses[1].name, color: "amber", percent: 48 },
-        { courseId: "course-marx", name: courses[2].name, color: "green", percent: 31 },
-        { courseId: "course-prob", name: courses[3].name, color: "primary", percent: 55 },
-      ],
+      courseMastery: demoCourseProgress(),
       gaps: knowledgeGaps,
       recentSessions: studySessions,
     };
@@ -1669,6 +1890,17 @@ export const mockDataProvider: DataProvider = {
       active: newestFirst.filter((c) => c.archivedAt === null),
       archived: newestFirst.filter((c) => c.archivedAt !== null),
     };
+  },
+
+  async getTutorConversation(id) {
+    const { active, archived } = await this.getTutorConversations();
+    return active.find((conversation) => conversation.id === id)
+      ?? archived.find((conversation) => conversation.id === id)
+      ?? null;
+  },
+
+  async searchTutorPassages() {
+    return [];
   },
 
   async createTutorConversation(input: {
@@ -1705,6 +1937,7 @@ export const mockDataProvider: DataProvider = {
   ): Promise<TutorConversation> {
     const conversation = tutorConversations.find((c) => c.id === conversationId);
     if (!conversation) throw new Error(`Tutor conversation not found: ${conversationId}`);
+    if (conversation.readOnly) throw new Error("Tutor conversation is read-only");
     conversation.messages = [...conversation.messages, ...turns];
     // sending a message in an archived conversation reactivates it
     conversation.archivedAt = null;
@@ -1716,7 +1949,7 @@ export const mockDataProvider: DataProvider = {
 
   async renameTutorConversation(conversationId: string, title: string): Promise<void> {
     const conversation = tutorConversations.find((c) => c.id === conversationId);
-    if (!conversation) return;
+    if (!conversation || conversation.readOnly) return;
     conversation.title = title;
     conversation.updatedAt = new Date().toISOString();
     tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
@@ -1725,7 +1958,7 @@ export const mockDataProvider: DataProvider = {
 
   async setTutorConversationArchived(conversationId: string, archived: boolean): Promise<void> {
     const conversation = tutorConversations.find((c) => c.id === conversationId);
-    if (!conversation) return;
+    if (!conversation || conversation.readOnly) return;
     conversation.archivedAt = archived ? new Date().toISOString() : null;
     conversation.updatedAt = new Date().toISOString();
     tutorConversations.splice(tutorConversations.indexOf(conversation), 1);
@@ -1733,45 +1966,65 @@ export const mockDataProvider: DataProvider = {
   },
 
   async deleteTutorConversation(conversationId: string): Promise<void> {
-    const idx = tutorConversations.findIndex((c) => c.id === conversationId);
+    const idx = tutorConversations.findIndex((c) => c.id === conversationId && !c.readOnly);
     if (idx >= 0) tutorConversations.splice(idx, 1);
   },
 
   // ---- shared library (phase 9c): same wallet rules as the D1 provider ----
 
   async getLibraryCatalog() {
-    return { schools: [...librarySchools], subjects: [...librarySubjects] };
+    const counts = new Map<string, number>();
+    for (const doc of libraryDocuments) {
+      counts.set(doc.schoolId, (counts.get(doc.schoolId) ?? 0) + 1);
+    }
+    return {
+      schools: librarySchools.map((school) => ({ ...school, documentCount: counts.get(school.id) ?? 0 })),
+      subjects: [...librarySubjects],
+    };
   },
 
-  async getLibraryDocuments(filter?: LibraryDocumentFilter): Promise<LibraryDocumentCard[]> {
-    return libraryDocuments
+  async getLibraryDocuments(filter?: LibraryDocumentFilter, page?: LibraryDocumentPaging): Promise<LibraryDocumentCard[]> {
+    const cursor = page?.cursor;
+    const matches = libraryDocuments
       .filter(
         (doc) =>
           (!filter?.schoolId || doc.schoolId === filter.schoolId) &&
-          (!filter?.subjectId || doc.subjectId === filter.subjectId),
+          (!filter?.subjectId || doc.subjectId === filter.subjectId) &&
+          (!cursor || doc.createdAt < cursor.createdAt || (doc.createdAt === cursor.createdAt && doc.id < cursor.id)),
       )
+      .sort((a, b) => {
+        const [left, right] = a.createdAt === b.createdAt ? [a.id, b.id] : [a.createdAt, b.createdAt];
+        if (left === right) return 0;
+        return left > right ? -1 : 1;
+      });
+    return (page ? matches.slice(0, page.limit) : matches)
       .map((doc) => {
         // The browse card never carries the preview payloads.
         const card = { ...doc } as Partial<LibraryDocumentDetail>;
         delete card.text;
         delete card.previewHtml;
-        delete card.previewUrl;
+        delete card.pdfPageCount;
         return card as LibraryDocumentCard;
-      })
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      });
   },
 
   async getLibraryDocument(id: string): Promise<LibraryDocumentDetail> {
     const doc = libraryDocuments.find((d) => d.id === id);
     if (!doc) throw new Error(`Library document not found: ${id}`);
+    if (doc.type === "txt") return { ...doc, text: textExcerpt(doc.text ?? "") };
+    if (doc.type === "docx") return { ...doc, previewHtml: docxExcerpt(doc.previewHtml, doc.text ?? "") };
     return doc;
+  },
+
+  async getLibraryPdfPage(): Promise<null> {
+    return null;
   },
 
   async downloadLibraryDocument(id: string): Promise<LibraryDownloadResult> {
     const doc = libraryDocuments.find((d) => d.id === id);
     if (!doc) throw new Error(`Library document not found: ${id}`);
 
-    const xp = derivedProfile().xp;
+    const xp = xpLedger.reduce((total, row) => total + (row.source === "library_upload" ? row.amount : 0), 0);
     const level = levelFromXp(xp);
     const weekStartIso = dayIsoOf(startOfLocalWeek(new Date()).toISOString());
     const balanceBefore =
@@ -1808,6 +2061,29 @@ export const mockDataProvider: DataProvider = {
         ? `data:text/plain;charset=utf-8,${encodeURIComponent(doc.text ?? "")}`
         : `mock://library/${id}`;
     return { ok: true, url };
+  },
+
+  async getDownloadWallet(): Promise<DownloadWalletInfo> {
+    const xp = xpLedger.reduce((total, row) => total + (row.source === "library_upload" ? row.amount : 0), 0);
+    const level = levelFromXp(xp);
+    const weekStartIso = dayIsoOf(startOfLocalWeek(new Date()).toISOString());
+    // The same lazy pass as the download flow above: idempotent by period key,
+    // skipped in full when the headroom cannot hold the whole bundle.
+    let headroom = Math.max(0, DOWNLOAD_CREDITS_CAP - (libraryGrants.reduce((sum, g) => sum + g.amount, 0) - libraryDownloads.length));
+    for (const grant of pendingDownloadGrants(level, weekStartIso)) {
+      if (libraryGrants.some((g) => g.kind === grant.kind && g.periodKey === grant.periodKey)) continue;
+      if (grant.amount > headroom) continue;
+      libraryGrants.push({ kind: grant.kind, periodKey: grant.periodKey, amount: grant.amount });
+      headroom -= grant.amount;
+    }
+    return {
+      balance: libraryGrants.reduce((sum, g) => sum + g.amount, 0) - libraryDownloads.length,
+      level,
+      xp,
+      xpToNextLevel: level < 10 ? level * 500 - xp : 0,
+      nextLevelUpAmount: level < 10 ? levelUpBundleFor(level + 1) ?? 0 : 0,
+      weeklyAmount: weeklyDripFor(level),
+    };
   },
 
   async reportLibraryDocument(id: string): Promise<void> {

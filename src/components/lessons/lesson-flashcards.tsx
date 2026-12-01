@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import {
   Cards,
   PencilSimple,
+  Plus,
   Sparkle,
   SpinnerGap,
   Trash,
@@ -14,7 +15,8 @@ import { useState, useTransition } from "react";
 
 import Dialog from "@/components/ui/dialog";
 import { generateFlashcardsAction } from "@/lib/actions/ai";
-import { deleteFlashcardAction, updateFlashcardAction } from "@/lib/actions/flashcards";
+import GenerateInVietnamese from "./generate-in-vietnamese";
+import { createManualFlashcardAction, deleteFlashcardAction, updateFlashcardAction } from "@/lib/actions/flashcards";
 import type { Flashcard } from "@/lib/types";
 
 interface CardDraft {
@@ -33,8 +35,9 @@ export default function LessonFlashcards({
   const t = useTranslations("flashcards");
   const router = useRouter();
 
-  const [dialog, setDialog] = useState<null | { kind: "edit"; card: Flashcard; draft: CardDraft } | { kind: "delete"; card: Flashcard } | { kind: "regenerate" }>(null);
+  const [dialog, setDialog] = useState<null | { kind: "edit"; card?: Flashcard; draft: CardDraft } | { kind: "delete"; card: Flashcard } | { kind: "regenerate" }>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [generateInVietnamese, setGenerateInVietnamese] = useState(false);
   const [generating, startGenerating] = useTransition();
   const [saving, startSaving] = useTransition();
 
@@ -47,26 +50,20 @@ export default function LessonFlashcards({
       setDialog({ kind: "regenerate" });
       return;
     }
-    startGenerating(async () => {
-      const result = await generateFlashcardsAction(lessonId);
-      if (!result.ok) {
-        setActionError(t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "actionFailed"));
-        return;
-      }
-      router.refresh();
-    });
+    runGeneration();
   }
 
-  function regenerate() {
+  function runGeneration() {
     if (busy) return;
     setActionError(null);
     startGenerating(async () => {
-      const result = await generateFlashcardsAction(lessonId);
+      const result = await generateFlashcardsAction(lessonId, { generateInVietnamese });
       setDialog(null);
       if (!result.ok) {
         setActionError(t(result.error === "noAnalysis" ? "noAnalysis" : result.error === "aiFailed" ? "aiFailed" : "actionFailed"));
         return;
       }
+      setGenerateInVietnamese(false);
       router.refresh();
     });
   }
@@ -80,16 +77,14 @@ export default function LessonFlashcards({
     }
     setActionError(null);
     startSaving(async () => {
-      const result = await updateFlashcardAction(card.id, {
-        front: draft.front,
-        back: draft.back,
-        topic: draft.topic,
-      });
-      setDialog(null);
+      const result = card
+        ? await updateFlashcardAction(card.id, draft)
+        : await createManualFlashcardAction(lessonId, draft);
       if (!result.ok) {
         setActionError(t("actionFailed"));
         return;
       }
+      setDialog(null);
       router.refresh();
     });
   }
@@ -119,13 +114,26 @@ export default function LessonFlashcards({
         <span className="bg-surface-2 text-muted rounded-full px-2.5 py-1 text-[11.5px] font-extrabold">
           {t("cardCount", { count: cards.length })}
         </span>
-        <div className="ml-auto flex items-center gap-2">
-          {actionError && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {actionError && dialog?.kind !== "edit" && (
             <span className="text-red flex items-center gap-1 text-[12px] font-bold">
               <WarningCircle size={13} aria-hidden />
               {actionError}
             </span>
           )}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={() => {
+              setActionError(null);
+              setDialog({ kind: "edit", draft: { front: "", back: "", topic: "" } });
+            }}
+          >
+            <Plus size={16} aria-hidden />
+            {t("addCard")}
+          </button>
+          <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={generate}>
             {generating ? (
               <SpinnerGap size={16} className="animate-spin" aria-hidden />
@@ -163,9 +171,10 @@ export default function LessonFlashcards({
                 title={t("editCard")}
                 className="text-muted hover:bg-primary-soft hover:text-primary flex size-8 cursor-pointer items-center justify-center rounded-[var(--r-btn)] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-[3.5px] focus-visible:ring-primary-soft disabled:cursor-default disabled:opacity-60"
                 disabled={busy}
-                onClick={() =>
-                  setDialog({ kind: "edit", card, draft: { front: card.front, back: card.back, topic: card.topic } })
-                }
+                onClick={() => {
+                  setActionError(null);
+                  setDialog({ kind: "edit", card, draft: { front: card.front, back: card.back, topic: card.topic } });
+                }}
               >
                 <PencilSimple size={15} aria-hidden />
               </button>
@@ -187,11 +196,14 @@ export default function LessonFlashcards({
       <Dialog
         open={dialog !== null}
         onClose={() => {
-          if (!busy) setDialog(null);
+          if (!busy) {
+            if (dialog?.kind === "edit") setActionError(null);
+            setDialog(null);
+          }
         }}
         title={
           dialog?.kind === "edit"
-            ? t("editCard")
+            ? t(dialog.card ? "editCard" : "addCard")
             : dialog?.kind === "delete"
               ? t("deleteConfirmTitle")
               : t("regenerateConfirmTitle")
@@ -241,8 +253,12 @@ export default function LessonFlashcards({
                 }
               />
             </label>
+            {actionError && <p role="alert" className="text-red text-[12px] font-bold">{actionError}</p>}
             <div className="flex items-center justify-end gap-3">
-              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDialog(null)}>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => {
+                setActionError(null);
+                setDialog(null);
+              }}>
                 {t("cancel")}
               </button>
               <button type="button" className="btn btn-primary" disabled={busy} onClick={saveCard}>
@@ -268,11 +284,12 @@ export default function LessonFlashcards({
         {dialog?.kind === "regenerate" && (
           <div className="flex flex-col gap-4">
             <p className="text-ink-2 text-[13.5px] font-semibold">{t("regenerateConfirmBody")}</p>
+            <GenerateInVietnamese checked={generateInVietnamese} disabled={busy} onChange={setGenerateInVietnamese} />
             <div className="flex items-center justify-end gap-3">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDialog(null)}>
                 {t("cancel")}
               </button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={regenerate}>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={runGeneration}>
                 {generating ? <SpinnerGap size={16} className="animate-spin" aria-hidden /> : <Sparkle size={16} weight="fill" aria-hidden />}
                 {generating ? t("generating") : t("regenerate")}
               </button>

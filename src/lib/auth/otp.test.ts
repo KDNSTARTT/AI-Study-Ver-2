@@ -36,9 +36,14 @@ function makeStore() {
         if (record.expiresAt <= nowIso) rows.delete(id);
       }
     },
-    async setAttempts(id, attempts) {
+    async recordFailure(id, now, maximum) {
       const record = rows.get(id);
-      if (record) record.attempts = attempts;
+      if (!record || record.expiresAt <= now || record.attempts >= maximum) return null;
+      return ++record.attempts;
+    },
+    async consume(id, now, maximum) {
+      const record = rows.get(id);
+      return Boolean(record && record.expiresAt > now && record.attempts < maximum && rows.delete(id));
     },
   };
   return { store, rows };

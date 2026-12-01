@@ -2,14 +2,20 @@
 
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { z } from "zod";
 
 import { chatJSON } from "@/lib/ai/chat";
 import { buildLibraryReviewMessages, prepareAnalysisInput } from "@/lib/ai/prompts";
 import { libraryReviewSchema } from "@/lib/ai/schemas";
 import { LIBRARY_MIN_WORDS, LIBRARY_PREVIEW_HTML_MAX } from "@/lib/constants";
+import { signalLibraryPreviewRun } from "@/lib/cloudflare/library-preview-scheduler";
 import { getDataProvider } from "@/lib/data-provider";
-import { MAX_MATERIAL_BYTES, convertDocxToHtml, extractMaterialText } from "@/lib/extract";
-import type { LibraryDownloadResult } from "@/lib/types";
+import { MAX_MATERIAL_BYTES } from "@/lib/extract";
+import { convertUploadDocxToHtml, extractUploadText } from "@/lib/upload-parser";
+import { loadLibraryDocumentPage, type LibraryDocumentPage } from "@/lib/library-browse";
+import { LibraryDuplicateError } from "@/lib/library-wallet";
+import type { LibraryDocumentCursor, LibraryDownloadResult } from "@/lib/types";
 
 /** The action-level union: the provider's wallet outcomes plus the
  * missing-document case (the provider throws for it, the UI wants a result). */
@@ -37,6 +43,30 @@ export type LibraryUploadActionResult =
   | { ok: false; error: "aiRejected"; aiReason: string; suggestedSubject: string };
 
 const SUPPORTED_LIBRARY_TYPES = new Set(["pdf", "docx", "txt"]);
+const browseId = z.string().min(1).max(200);
+const browsePageInput = z.object({
+  schoolId: browseId,
+  subjectId: browseId.optional(),
+  cursor: z.object({
+    id: browseId,
+    createdAt: z.string().max(40).refine((value) => Number.isFinite(Date.parse(value))),
+  }),
+});
+
+export async function loadMoreLibraryDocumentsAction(
+  schoolId: string,
+  subjectId: string | undefined,
+  cursor: LibraryDocumentCursor,
+): Promise<LibraryDocumentPage | null> {
+  const parsed = browsePageInput.safeParse({ schoolId, subjectId, cursor });
+  if (!parsed.success) return null;
+  try {
+    const filters = parsed.data;
+    return await loadLibraryDocumentPage(getDataProvider(), filters.schoolId, filters.subjectId, filters.cursor);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Content types derived from the extension, server-side (Task 7 audit #4):
@@ -113,12 +143,22 @@ export async function uploadLibraryDocumentAction(
 
   const type = extension as "pdf" | "docx" | "txt";
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const fileHash = createHash("sha256").update(bytes).digest("hex");
+  const provider = getDataProvider();
+  try {
+    // D1 resolves the session before looking up the hash.
+    if (await provider.findLibraryDocumentByHash(fileHash)) {
+      return { ok: false, error: "duplicate" };
+    }
+  } catch {
+    return { ok: false, error: "unknown" };
+  }
 
   // The one extraction: consumed by the word gate, the AI review and the
   // future full-text groundwork alike. A scanned-only PDF surfaces here.
-  let extraction: Awaited<ReturnType<typeof extractMaterialText>>;
+  let extraction: Awaited<ReturnType<typeof extractUploadText>>;
   try {
-    extraction = await extractMaterialText(type, bytes);
+    extraction = await extractUploadText(type, bytes);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("no extractable text")) {
@@ -135,23 +175,15 @@ export async function uploadLibraryDocumentAction(
   // every library doc stays previewable and every D1 row sane.
   let previewHtml: string | undefined;
   if (type === "docx") {
-    const html = await convertDocxToHtml(bytes).catch(() => "");
+    const html = await convertUploadDocxToHtml(bytes).catch(() => "");
+    if (html === null || html.length > LIBRARY_PREVIEW_HTML_MAX) {
+      return { ok: false, error: "htmlTooLarge" };
+    }
     if (!html) {
       console.error("[uploadLibraryDocumentAction] docx html conversion failed");
       return { ok: false, error: "parseFail" };
     }
-    if (html.length > LIBRARY_PREVIEW_HTML_MAX) {
-      return { ok: false, error: "htmlTooLarge" };
-    }
     previewHtml = html;
-  }
-
-  // Byte-hash duplicate gate: a re-upload of anyone's existing document.
-  const fileHash = createHash("sha256").update(bytes).digest("hex");
-  const provider = getDataProvider();
-  const duplicate = await provider.findLibraryDocumentByHash(fileHash).catch(() => null);
-  if (duplicate) {
-    return { ok: false, error: "duplicate" };
   }
 
   // Layer 2: the AI text-level quality review. A gateway failure fails soft
@@ -190,9 +222,16 @@ export async function uploadLibraryDocumentAction(
       wordCount: extraction.wordCount,
     });
     revalidatePath("/library");
+    // Phase 11 Task 2: the publication batch above also queued the preview
+    // job; signal the background renderer as soon as the response is sent.
+    // The periodic recovery run covers a missed signal.
+    if (type === "pdf" && process.env.NODE_ENV === "development") {
+      after(() => signalLibraryPreviewRun());
+    }
     return { ok: true, id: stored.id, xpAwarded: stored.xpAwarded, suggestedSubject: review.suggestedSubject };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof LibraryDuplicateError) return { ok: false, error: "duplicate" };
     console.error(`[uploadLibraryDocumentAction] library write failed: ${message}`);
     return { ok: false, error: "unknown" };
   }
